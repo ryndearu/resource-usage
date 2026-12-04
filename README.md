@@ -1,0 +1,51 @@
+# resource-usage
+
+Minimal, always-on-top, click-through single-line resource usage overlay pinned to the top-right of the primary monitor on low-spec Windows 10/11 (x64). Written in pure C11 directly against Win32 with zero third-party dependencies.
+
+```text
+CPU 20% 54° | RAM 7.3/9.8G | GPU 45% 70° | VRAM 1.2/2.0G | BAT 59%+ | ↓10K ↑536B
+```
+
+## Highlights
+
+- **Tiny footprint:** ~74 KB standalone `.exe`, ~2 MB private RAM, `2000 ms` event-driven `WM_TIMER` loop (`0%` CPU when hidden).
+- **Unobtrusive UI:** Transparent background with antialiased white `Consolas` + 1px dark outline (readable on light and dark windows), `WS_EX_TRANSPARENT` click-through (never blocks maximized Close buttons), hidden from Taskbar and `Alt+Tab`.
+- **System Tray controls:** Left-click tray icon to Hide/Show (pauses timer); right-click for `Hide/Show Overlay` and `Exit`. Single-instance mutex prevents duplicates.
+- **Metrics:**
+  - **CPU %, RAM GB, Battery %:** `GetSystemTimes`, `GlobalMemoryStatusEx`, `GetSystemPowerStatus` (`BAT` omitted on desktops).
+  - **CPU Temp:** `WinRing0x64.dll` / `WinRing0x64.sys` (AMD SMN `0x00059800` with `Global\Access_PCI` lock, Intel MSR `0x19C`/`0x1A2`); gracefully renders `--°` if unavailable or non-elevated.
+  - **GPU %, GPU Temp, VRAM GB:** One-shot `DXGI` adapter discovery + `D3DKMTQueryStatistics` (hardware nodes & dedicated segments, PDH fallback) + `D3DKMTQueryAdapterInfo` (`KMTQAITYPE_ADAPTERPERFDATA`).
+  - **Network ↓/↑:** 64-bit `GetIfTable2` filtered to active physical non-filter NICs.
+
+## Build & Test
+
+Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-windows-gnu`, no Visual Studio install needed):
+
+```powershell
+# Run unit tests
+.\build.ps1 -Test
+
+# Build stripped release binary -> build\resource-usage.exe
+.\build.ps1
+```
+
+## Usage
+
+- **Standard run:** `.\build\resource-usage.exe` (CPU Temp displays `--°` without elevation).
+- **Live CPU Temp:** Run `.\build\resource-usage.exe` as Administrator (or via Task Scheduler with highest privileges). `WinRing0x64.dll` / `WinRing0x64.sys` are resolved in order:
+  1. `%WINRING0_DIR%`
+  2. Executable directory
+  3. Default `ryzenadj-win64` directory
+
+## Layout
+
+- `src/main.c` — `wWinMain`, single-instance mutex, Per-Monitor DPI v2, message loop
+- `src/metrics.{h,c}` — `Metrics` struct, math helpers, zero-alloc UTF-16 formatter
+- `src/collect.{h,c}` — collector facade
+- `src/collect_sys.c` — CPU %, RAM, battery
+- `src/collect_cpu_temp.c` — `WinRing0x64` AMD/Intel temperature reader
+- `src/collect_gpu.c` — `DXGI` + `D3DKMT` GPU %, temp, and VRAM
+- `src/collect_net.c` — 64-bit network Rx/Tx rates
+- `src/overlay.{h,c}` — click-through layered window, 32-bit DIB outlined-text compositor
+- `src/tray.{h,c}` — `Shell_NotifyIconW` icon, `TaskbarCreated` recovery, context menu
+- `tests/test_core.c` — unit tests for formatting, math, and pixel compositing

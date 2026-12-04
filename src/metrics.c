@@ -1,0 +1,171 @@
+#include "metrics.h"
+
+typedef struct {
+    wchar_t *buf;
+    size_t   cap;
+    size_t   len;
+} WBuf;
+
+static void wbuf_ch(WBuf *b, wchar_t c) {
+    if (b->len + 1 < b->cap) {
+        b->buf[b->len++] = c;
+    }
+}
+
+static void wbuf_str(WBuf *b, const wchar_t *s) {
+    while (*s && b->len + 1 < b->cap) {
+        b->buf[b->len++] = *s++;
+    }
+}
+
+static void wbuf_u64(WBuf *b, uint64_t v) {
+    wchar_t tmp[24];
+    size_t n = 0;
+    do {
+        tmp[n++] = (wchar_t)(L'0' + (v % 10u));
+        v /= 10u;
+    } while (v > 0);
+    while (n > 0) {
+        wbuf_ch(b, tmp[--n]);
+    }
+}
+
+static void wbuf_gb(WBuf *b, uint32_t mb) {
+    uint64_t tenths = ((uint64_t)mb * 10u + 512u) / 1024u;
+    wbuf_u64(b, tenths / 10u);
+    wbuf_ch(b, L'.');
+    wbuf_u64(b, tenths % 10u);
+}
+
+static void wbuf_temp(WBuf *b, int16_t temp_c) {
+    if (temp_c >= 0) {
+        wbuf_u64(b, (uint64_t)temp_c);
+    } else {
+        wbuf_str(b, L"--");
+    }
+    wbuf_ch(b, 0x00B0);
+}
+
+static void wbuf_rate(WBuf *b, uint64_t bps) {
+    if (bps < 1024u) {
+        wbuf_u64(b, bps);
+        wbuf_ch(b, L'B');
+        return;
+    }
+    if (bps < 1024u * 1024u) {
+        wbuf_u64(b, bps / 1024u);
+        wbuf_ch(b, L'K');
+        return;
+    }
+    if (bps < 1024ull * 1024ull * 1024ull) {
+        uint64_t tenths = (bps * 10u) / (1024u * 1024u);
+        if (tenths < 100u) {
+            wbuf_u64(b, tenths / 10u);
+            wbuf_ch(b, L'.');
+            wbuf_u64(b, tenths % 10u);
+        } else {
+            wbuf_u64(b, tenths / 10u);
+        }
+        wbuf_ch(b, L'M');
+        return;
+    }
+    uint64_t tenths = (bps * 10u) / (1024ull * 1024ull * 1024ull);
+    wbuf_u64(b, tenths / 10u);
+    wbuf_ch(b, L'.');
+    wbuf_u64(b, tenths % 10u);
+    wbuf_ch(b, L'G');
+}
+
+uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
+                       uint64_t curr_idle, uint64_t curr_total) {
+    if (curr_total <= prev_total) {
+        return 0;
+    }
+    uint64_t d_total = curr_total - prev_total;
+    uint64_t d_idle = (curr_idle >= prev_idle) ? (curr_idle - prev_idle) : 0;
+    if (d_idle >= d_total) {
+        return 0;
+    }
+    uint64_t busy = d_total - d_idle;
+    uint64_t pct = (busy * 100u + d_total / 2u) / d_total;
+    return (pct > 100u) ? 100u : (uint8_t)pct;
+}
+
+int16_t decode_amd_smn_temp(uint32_t raw) {
+    // THM_TCON_CUR_TMP (0x00059800): bits [31:21] in 0.125 C steps; bit 19 shifts scale by -49 C.
+    int32_t milli_c = (int32_t)((raw >> 21) * 125u);
+    if (raw & 0x00080000u) {
+        milli_c -= 49000;
+    }
+    int32_t c = (milli_c + 500) / 1000;
+    if (c < 1 || c > 130) {
+        return -1;
+    }
+    return (int16_t)c;
+}
+
+void format_rate_w(uint64_t bytes_per_sec, wchar_t *out, size_t cap) {
+    if (cap == 0) {
+        return;
+    }
+    WBuf b = { out, cap, 0 };
+    wbuf_rate(&b, bytes_per_sec);
+    b.buf[b.len] = L'\0';
+}
+
+size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
+    if (cap == 0) {
+        return 0;
+    }
+    WBuf b = { out, cap, 0 };
+
+    wbuf_str(&b, L"CPU ");
+    wbuf_u64(&b, m->cpu_pct);
+    wbuf_str(&b, L"% ");
+    wbuf_temp(&b, m->cpu_temp_c);
+
+    wbuf_str(&b, L" | RAM ");
+    wbuf_gb(&b, m->ram_used_mb);
+    wbuf_ch(&b, L'/');
+    wbuf_gb(&b, m->ram_total_mb);
+    wbuf_ch(&b, L'G');
+
+    wbuf_str(&b, L" | GPU ");
+    if (m->gpu_pct >= 0) {
+        wbuf_u64(&b, (uint64_t)m->gpu_pct);
+        wbuf_ch(&b, L'%');
+    } else {
+        wbuf_str(&b, L"--%");
+    }
+    wbuf_ch(&b, L' ');
+    wbuf_temp(&b, m->gpu_temp_c);
+
+    wbuf_str(&b, L" | VRAM ");
+    if (m->vram_used_mb >= 0 && m->vram_total_mb > 0) {
+        wbuf_gb(&b, (uint32_t)m->vram_used_mb);
+        wbuf_ch(&b, L'/');
+        wbuf_gb(&b, (uint32_t)m->vram_total_mb);
+        wbuf_ch(&b, L'G');
+    } else {
+        wbuf_str(&b, L"--");
+    }
+
+    if (m->battery_pct >= 0) {
+        wbuf_str(&b, L" | BAT ");
+        wbuf_u64(&b, (uint64_t)m->battery_pct);
+        wbuf_ch(&b, L'%');
+        if (m->ac_plugged) {
+            wbuf_ch(&b, L'+');
+        }
+    }
+
+    wbuf_str(&b, L" | ");
+    wbuf_ch(&b, 0x2193);
+    wbuf_rate(&b, m->net_down_bps);
+    wbuf_ch(&b, L' ');
+    wbuf_ch(&b, 0x2191);
+    wbuf_rate(&b, m->net_up_bps);
+
+    b.buf[b.len] = L'\0';
+    return b.len;
+}
