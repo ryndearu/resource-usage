@@ -81,12 +81,12 @@ static bool rebuild_surface(OverlayState *st, UINT dpi, int min_w) {
     release_surface(st);
     st->dpi = dpi;
 
-    // Native Segoe UI Semibold (8pt) with ClearType-to-luma avoids faux-bold smearing.
-    int font_h = -MulDiv(8, (int)dpi, 72);
+    // Native 12px Consolas Regular (FW_NORMAL avoids faux-bold smearing) with ClearType-to-luma.
+    int font_h = -MulDiv(12, (int)dpi, 96);
     st->font = CreateFontW(
         font_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Semibold");
+        CLEARTYPE_NATURAL_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
     if (!st->font) {
         return false;
     }
@@ -102,7 +102,13 @@ static bool rebuild_surface(OverlayState *st, UINT dpi, int min_w) {
         release_surface(st);
         return false;
     }
-    st->old_font = (HFONT)SelectObject(st->mem_dc, st->font);
+    HGDIOBJ prev_font = SelectObject(st->mem_dc, st->font);
+    if (!prev_font || prev_font == HGDI_ERROR) {
+        ReleaseDC(NULL, screen);
+        release_surface(st);
+        return false;
+    }
+    st->old_font = (HFONT)prev_font;
 
     TEXTMETRICW tm;
     memset(&tm, 0, sizeof(tm));
@@ -147,12 +153,20 @@ static bool rebuild_surface(OverlayState *st, UINT dpi, int min_w) {
         return false;
     }
 
-    st->old_bmp = (HBITMAP)SelectObject(st->mem_dc, st->dib);
+    HGDIOBJ prev_bmp = SelectObject(st->mem_dc, st->dib);
+    if (!prev_bmp || prev_bmp == HGDI_ERROR) {
+        release_surface(st);
+        return false;
+    }
+    st->old_bmp = (HBITMAP)prev_bmp;
     st->pixels = (uint32_t *)bits;
     st->dib_w = w;
     st->dib_h = h;
-    SetBkMode(st->mem_dc, TRANSPARENT);
-    SetTextColor(st->mem_dc, RGB(255, 255, 255));
+    if (SetBkMode(st->mem_dc, TRANSPARENT) == 0 ||
+        SetTextColor(st->mem_dc, RGB(255, 255, 255)) == CLR_INVALID) {
+        release_surface(st);
+        return false;
+    }
     return true;
 }
 
@@ -231,7 +245,11 @@ static void toggle_visibility(OverlayState *st) {
         ShowWindow(st->hwnd, SW_SHOWNA);
         SetWindowPos(st->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        (void)SetTimer(st->hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL);
+        if (!SetTimer(st->hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL)) {
+            st->visible = false;
+            ShowWindow(st->hwnd, SW_HIDE);
+            return;
+        }
         tick_update(st, true);
     } else {
         KillTimer(st->hwnd, OVERLAY_TIMER_ID);

@@ -3,13 +3,13 @@
 Minimal, always-on-top, click-through single-line resource usage overlay pinned to the top-right of the primary monitor on low-spec Windows 10/11 (x64). Written in pure C11 directly against Win32 with zero third-party dependencies.
 
 ```text
- | CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G | ↓10K ↑536B | BAT 59%+ | 
+ CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G | ↓10K ↑536B | BAT 59%+ 
 ```
 
 ## Highlights
 
-- **Tiny footprint:** ~74 KB standalone `.exe`, ~2 MB private RAM, `2000 ms` event-driven `WM_TIMER` loop (`0%` CPU when hidden).
-- **Unobtrusive UI:** Transparent background with `8pt Segoe UI Semibold` (ClearType-to-luma) + subtle outline/shadow (readable on light and dark windows), `WS_EX_TRANSPARENT` click-through (never blocks maximized Close buttons), hidden from Taskbar and `Alt+Tab`.
+- **Tiny footprint:** ~75 KB standalone `.exe`, ~2 MB private RAM, `2000 ms` event-driven `WM_TIMER` loop (`0%` CPU when hidden).
+- **Unobtrusive UI:** Transparent background with `12px Consolas` Regular monospace (ClearType-to-luma + gamma lift + subtle rim/shadow, readable on light and dark windows), `WS_EX_TRANSPARENT` click-through (never blocks maximized Close buttons), hidden from Taskbar and `Alt+Tab`.
 - **System Tray controls:** Left-click tray icon to Hide/Show (pauses timer); right-click for `Hide/Show Overlay` and `Exit`. Single-instance mutex prevents duplicates.
 - **Metrics:**
   - **CPU %, RAM GB, Battery %:** `GetSystemTimes`, `GlobalMemoryStatusEx`, `GetSystemPowerStatus` (`BAT` omitted on desktops).

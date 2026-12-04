@@ -30,8 +30,12 @@ void net_collect_sample(NetCollector *n, uint64_t now_ms, Metrics *out) {
             row->InterfaceAndOperStatusFlags.FilterInterface) {
             continue;
         }
-        in_bytes += row->InOctets;
-        out_bytes += row->OutOctets;
+        in_bytes = (in_bytes > UINT64_MAX - row->InOctets)
+                       ? UINT64_MAX
+                       : (in_bytes + row->InOctets);
+        out_bytes = (out_bytes > UINT64_MAX - row->OutOctets)
+                        ? UINT64_MAX
+                        : (out_bytes + row->OutOctets);
     }
     FreeMibTable(table);
 

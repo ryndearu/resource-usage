@@ -6,9 +6,20 @@
 - Run unit tests: `.\build.ps1 -Test`
 - Run UBSan tests (separate `build-san/`): `.\build.ps1 -Sanitize`
 
+## Engineering Rules
+
+- Pure C11 targeting Windows 10/11 x64 (`-DUNICODE -D_UNICODE -std=c11 -Wall -Wextra -Wpedantic`), zero third-party dependencies, no `-Wno-*` flags or warning pragmas.
+- One component/module per file (<400 lines); keep headers self-contained with minimal includes.
+- Isolate OS-independent logic (`src/metrics.{h,c}`, `src/text_alpha.{h,c}`) from Win32 APIs so pure-C unit tests run cleanly under `-Sanitize` (UBSan in `build-san/`).
+- No mutable globals or static constructors (collector state and dynamic function pointers live inside owner structs).
+- Use exhaustive enum `switch` without `default:` (handle invalid values after the `switch`).
+- Check allocation, syscall, and Win32 library return values; use bounded string/memory ops only (`swprintf`/`memcpy`, never `sprintf`/`strcpy`); guard integer/size arithmetic against overflow.
+- Keep steady-state `2000 ms` `WM_TIMER` ticks allocation-free on the single UI thread; stop the timer when hidden.
+- Parametrize table-driven unit tests in `tests/test_core.c`; run `.\build.ps1 -Test`, `.\build.ps1 -Sanitize`, and `.\build.ps1` after changes.
+
 ## Architecture Notes
 
-- Pure C11 targeting Windows 10/11 x64 (`-DUNICODE -D_UNICODE -std=c11 -Wall -Wextra -Wpedantic`), zero external dependencies.
-- Keep steady-state timer ticks allocation-free (`2000 ms` `WM_TIMER`, single UI thread).
-- `src/collect_gpu.c` uses Windows 10/11 x64 `D3DKMTQueryStatistics` (`sizeof == 808`, `SEGMENT = 3`, `NODE = 5`, `Aperture` at offset `40`).
-- `src/collect_cpu_temp.c` talks directly to `\\.\WinRing0_1_2_0` via `DeviceIoControl` (auto-starting `WinRing0x64.sys` via SCM when elevated) and serializes AMD SMN `0x60`/`0x64` access via `Global\Access_PCI`.
+- `src/metrics.c`: zero-allocation integer UTF-16 formatter (`" CPU ... | GPU ... | RAM ... | VRAM ... | ↓... ↑... | BAT ... "`; omits `BAT` when no battery is present).
+- `src/overlay.c` + `src/text_alpha.c`: click-through layered top-right window (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) rendering `12px Consolas` (`FW_NORMAL`, `CLEARTYPE_NATURAL_QUALITY` + Rec.601 luma + gamma lift + 4-neighbor rim & 1px drop shadow) into a single reusable 32-bit BGRA DIB via `UpdateLayeredWindow`.
+- `src/collect_gpu.c`: one-shot `DXGI` startup adapter discovery (unloads `dxgi.dll`), x64 `D3DKMTQueryStatistics` (`sizeof == 808`, `SEGMENT = 3`, `NODE = 5`, `Aperture` at offset `40`, input union at `800`) with single-counter PDH fallback, and `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA = 62)` for GPU Temp.
+- `src/collect_cpu_temp.c`: direct `DeviceIoControl` to `\\.\WinRing0_1_2_0` (auto-starts `WinRing0x64.sys` from `%WINRING0_DIR%`, exe dir, or `%USERPROFILE%\apps\ryzenadj-win64` via SCM when elevated), serializes AMD SMN `0x60`/`0x64` (`0x00059800`) via `Global\Access_PCI`, and supports Intel MSR `0x19C`/`0x1A2`.

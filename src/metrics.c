@@ -129,7 +129,7 @@ size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
     }
     WBuf b = { out, cap, 0 };
 
-    wbuf_str(&b, L" | CPU ");
+    wbuf_str(&b, L" CPU ");
     wbuf_u64(&b, m->cpu_pct);
     wbuf_str(&b, L"% ");
     wbuf_temp(&b, m->cpu_temp_c);
@@ -176,7 +176,7 @@ size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
         }
     }
 
-    wbuf_str(&b, L" | ");
+    wbuf_ch(&b, L' ');
     b.buf[b.len] = L'\0';
     return b.len;
 }

@@ -34,11 +34,13 @@ void composite_outlined_text(uint32_t *pixels, uint8_t *scratch,
         uint32_t *row = pixels + y * s;
         for (size_t x = 0; x < aw; ++x) {
             uint32_t fg = scratch[y * aw + x];
-            if (fg == 255u) {
+            // Gamma-like lift keeps thin 1px antialiased stems crisp white over dark backgrounds.
+            uint32_t fg_out = (fg == 0u) ? 0u : (fg + ((255u - fg) * fg) / 510u);
+            if (fg_out >= 255u) {
                 row[x] = 0xFFFFFFFFu;
                 continue;
             }
-            // Orthogonal 4-neighbor halo + 1px bottom-right shadow avoids blocky 3x3 corner bloat.
+            // Orthogonal 4-neighbor rim + 1px bottom-right shadow avoids blocky 3x3 corner bloat.
             uint32_t ortho = fg;
             if (y > 0 && scratch[(y - 1) * aw + x] > ortho) ortho = scratch[(y - 1) * aw + x];
             if (y + 1 < hh && scratch[(y + 1) * aw + x] > ortho) ortho = scratch[(y + 1) * aw + x];
@@ -46,15 +48,15 @@ void composite_outlined_text(uint32_t *pixels, uint8_t *scratch,
             if (x + 1 < aw && scratch[y * aw + (x + 1)] > ortho) ortho = scratch[y * aw + (x + 1)];
 
             uint32_t shadow = (y > 0 && x > 0) ? scratch[(y - 1) * aw + (x - 1)] : 0u;
-            uint32_t edge_a = (ortho * 145u) >> 8;
-            uint32_t drop_a = (shadow * 200u) >> 8;
+            uint32_t edge_a = (ortho * 130u) >> 8;
+            uint32_t drop_a = (shadow * 215u) >> 8;
             uint32_t bg_a = (drop_a > edge_a) ? drop_a : edge_a;
-            if (bg_a == 0u) {
+            if (fg_out == 0u && bg_a == 0u) {
                 row[x] = 0u;
                 continue;
             }
-            uint32_t out_a = fg + ((bg_a * (255u - fg) + 127u) / 255u);
-            row[x] = (out_a << 24) | (fg << 16) | (fg << 8) | fg;
+            uint32_t out_a = fg_out + ((bg_a * (255u - fg_out) + 127u) / 255u);
+            row[x] = (out_a << 24) | (fg_out << 16) | (fg_out << 8) | fg_out;
         }
     }
 }

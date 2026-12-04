@@ -4,8 +4,8 @@
 #include <windows.h>
 #include <dxgi.h>
 #include <limits.h>
-#include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 typedef LONG NTSTATUS;
 typedef UINT D3DKMT_HANDLE;
@@ -134,10 +134,10 @@ static void init_pdh_vram_fallback(GpuCollector *g) {
     g->fn_pdh_close   = (GenericFn)GetProcAddress(pdh, "PdhCloseQuery");
 
     wchar_t path[128];
-    int written = _snwprintf(path, 128,
-                             L"\\GPU Adapter Memory(luid_0x%08lX_0x%08lX_phys_0)\\Dedicated Usage",
-                             (unsigned long)(uint32_t)g->luid_high, (unsigned long)g->luid_low);
-    if (written <= 0 || written >= 128) {
+    int written = swprintf(path, sizeof(path) / sizeof(path[0]),
+                           L"\\GPU Adapter Memory(luid_0x%08lX_0x%08lX_phys_0)\\Dedicated Usage",
+                           (unsigned long)(uint32_t)g->luid_high, (unsigned long)g->luid_low);
+    if (written <= 0 || (size_t)written >= sizeof(path) / sizeof(path[0])) {
         g->fn_pdh_collect = g->fn_pdh_get = g->fn_pdh_close = NULL;
         FreeLibrary(pdh);
         return;
@@ -318,7 +318,7 @@ void gpu_collect_sample(GpuCollector *g, Metrics *out) {
             if (query_stats(&qs) == 0) {
                 uint64_t bytes = 0;
                 memcpy(&bytes, (const uint8_t *)qs.result_words + 16, sizeof(bytes));
-                resident += bytes;
+                resident = (resident > UINT64_MAX - bytes) ? UINT64_MAX : (resident + bytes);
                 any_ok = true;
             }
         }
