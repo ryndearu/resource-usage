@@ -218,7 +218,7 @@ HWND overlay_create(HINSTANCE inst) {
     }
     st->hwnd = hwnd;
     st->visible = true;
-    st->metric_mask = METRIC_ALL;
+    st->metric_mask = METRIC_DEFAULT;
     st->opacity = OPACITY_80;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
 

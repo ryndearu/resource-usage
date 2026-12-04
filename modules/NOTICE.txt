@@ -1,0 +1,3 @@
+Signed PawnIO modules (AMDFamily17.bin, IntelMSR.bin) from namazso/PawnIO.Modules v0.2.12
+Source: https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12
+License: LGPL-2.1-or-later (Copyright (C) 2025 namazso <admin@namazso.eu>)

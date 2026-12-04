@@ -23,7 +23,10 @@ void collector_sample(Collector *c, uint64_t now_ms, uint32_t mask, Metrics *out
     }
 
     if (mask & METRIC_CPU) {
-        out->cpu_temp_c = cpu_temp_read(&c->cpu_temp);
+        out->show_cpu_temp = c->cpu_temp.elevated;
+        if (c->cpu_temp.elevated) {
+            out->cpu_temp_c = cpu_temp_read(&c->cpu_temp);
+        }
     }
 
     if (mask & (METRIC_GPU | METRIC_VRAM)) {

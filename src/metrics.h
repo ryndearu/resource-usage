@@ -7,13 +7,14 @@
 #include <wchar.h>
 
 typedef enum {
-    METRIC_CPU  = 1u << 0,
-    METRIC_GPU  = 1u << 1,
-    METRIC_RAM  = 1u << 2,
-    METRIC_VRAM = 1u << 3,
-    METRIC_NET  = 1u << 4,
-    METRIC_BAT  = 1u << 5,
-    METRIC_ALL  = 0x3Fu
+    METRIC_CPU     = 1u << 0,
+    METRIC_GPU     = 1u << 1,
+    METRIC_RAM     = 1u << 2,
+    METRIC_VRAM    = 1u << 3,
+    METRIC_NET     = 1u << 4,
+    METRIC_BAT     = 1u << 5,
+    METRIC_DEFAULT = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3),
+    METRIC_ALL     = 0x3Fu
 } MetricFlags;
 
 typedef enum {
@@ -25,7 +26,8 @@ typedef enum {
 
 typedef struct {
     uint8_t  cpu_pct;
-    int16_t  cpu_temp_c;    // -1 when sensor unavailable (renders "--")
+    bool     show_cpu_temp; // false when non-elevated (omits CPU temp token instead of "--")
+    int16_t  cpu_temp_c;    // -1 when sensor unavailable while elevated (renders "--")
     uint32_t ram_used_mb;
     uint32_t ram_total_mb;
     int16_t  gpu_pct;       // -1 when GPU telemetry unavailable

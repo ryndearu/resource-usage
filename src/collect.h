@@ -27,6 +27,8 @@ typedef struct {
     void     *pci_mutex;
     CpuVendor vendor;
     uint8_t   intel_tj_max;
+    uint8_t   retry_countdown;
+    bool      elevated;
     bool      active;
 } CpuTempCollector;
 

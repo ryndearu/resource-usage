@@ -79,11 +79,10 @@ static void wbuf_rate(WBuf *b, uint64_t bps) {
 }
 
 static void wbuf_sep(WBuf *b, bool *any) {
-    if (!*any) {
-        wbuf_ch(b, L' ');
-        *any = true;
-    } else {
+    if (*any) {
         wbuf_str(b, L" | ");
+    } else {
+        *any = true;
     }
 }
 
@@ -153,8 +152,11 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
         wbuf_sep(&b, &any);
         wbuf_str(&b, L"CPU ");
         wbuf_u64(&b, m->cpu_pct);
-        wbuf_str(&b, L"% ");
-        wbuf_temp(&b, m->cpu_temp_c);
+        wbuf_ch(&b, L'%');
+        if (m->show_cpu_temp) {
+            wbuf_ch(&b, L' ');
+            wbuf_temp(&b, m->cpu_temp_c);
+        }
     }
 
     if (mask & METRIC_GPU) {
@@ -211,9 +213,6 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
         }
     }
 
-    if (any) {
-        wbuf_ch(&b, L' ');
-    }
     b.buf[b.len] = L'\0';
     return b.len;
 }

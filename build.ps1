@@ -65,5 +65,10 @@ $releaseArgs = $common + @(
 & $zig.Source @releaseArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+if (Test-Path 'modules') {
+    New-Item -ItemType Directory -Force -Path 'build/modules' | Out-Null
+    Copy-Item -Force 'modules/*.bin' 'build/modules/' -ErrorAction SilentlyContinue
+}
+
 $size = (Get-Item build/resource-usage.exe).Length
 Write-Host "Built build/resource-usage.exe ($size bytes)"

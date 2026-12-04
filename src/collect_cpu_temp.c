@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "collect.h"
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 #include <winioctl.h>
@@ -10,21 +11,20 @@
 #include <cpuid.h>
 #endif
 
-#define OLS_TYPE 40000u
-#define IOCTL_OLS_READ_MSR         CTL_CODE(OLS_TYPE, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_OLS_READ_PCI_CONFIG  CTL_CODE(OLS_TYPE, 0x851, METHOD_BUFFERED, FILE_READ_ACCESS)
-#define IOCTL_OLS_WRITE_PCI_CONFIG CTL_CODE(OLS_TYPE, 0x852, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+// Upstream PawnIO ABI (namazso/PawnIO PawnIO/include/pawnio_um.h).
+#define PAWNIO_DEVICE_TYPE    41394u
+#define IOCTL_PIO_LOAD_BINARY CTL_CODE(PAWNIO_DEVICE_TYPE, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_PIO_EXECUTE_FN  CTL_CODE(PAWNIO_DEVICE_TYPE, 0x841, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define PAWNIO_FN_NAME_LEN    32u
+#define PAWNIO_MAX_MODULE_LEN (256u * 1024u)
+#define PAWNIO_RETRY_TICKS    15u // Retry every ~30s at 2000ms poll if PawnIO starts later.
 
 typedef struct {
-    ULONG pci_addr;
-    ULONG pci_offset;
-} OlsReadPciIn;
+    char     fn[PAWNIO_FN_NAME_LEN];
+    uint64_t arg0;
+} PawnIoExec1;
 
-typedef struct {
-    ULONG pci_addr;
-    ULONG pci_offset;
-    DWORD value;
-} OlsWritePciIn;
+_Static_assert(sizeof(PawnIoExec1) == 40, "PawnIO IOCTL_PIO_EXECUTE_FN 1-arg layout mismatch");
 
 static CpuVendor detect_cpu_vendor(void) {
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
@@ -45,6 +45,15 @@ static CpuVendor detect_cpu_vendor(void) {
         return CPU_VENDOR_INTEL;
     }
     return CPU_VENDOR_UNKNOWN;
+}
+
+static const wchar_t *module_name_for_vendor(CpuVendor vendor) {
+    switch (vendor) {
+    case CPU_VENDOR_AMD:     return L"AMDFamily17.bin";
+    case CPU_VENDOR_INTEL:   return L"IntelMSR.bin";
+    case CPU_VENDOR_UNKNOWN: return NULL;
+    }
+    return NULL;
 }
 
 static bool join_path(wchar_t *dst, size_t cap, const wchar_t *dir, const wchar_t *file) {
@@ -68,10 +77,12 @@ static bool file_exists(const wchar_t *path) {
     return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
-static bool resolve_sys_path(wchar_t *out, size_t cap) {
+static bool resolve_module_path(const wchar_t *mod_name, wchar_t *out, size_t cap) {
     wchar_t dir[MAX_PATH];
-    DWORD n = GetEnvironmentVariableW(L"WINRING0_DIR", dir, MAX_PATH);
-    if (n > 0 && n < MAX_PATH && join_path(out, cap, dir, L"WinRing0x64.sys") && file_exists(out)) {
+    wchar_t sub[MAX_PATH];
+
+    DWORD n = GetEnvironmentVariableW(L"PAWNIO_MODULES_DIR", dir, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && join_path(out, cap, dir, mod_name) && file_exists(out)) {
         return true;
     }
 
@@ -83,124 +94,180 @@ static bool resolve_sys_path(wchar_t *out, size_t cap) {
                 break;
             }
         }
-        if (join_path(out, cap, dir, L"WinRing0x64.sys") && file_exists(out)) {
+        if (join_path(sub, MAX_PATH, dir, L"modules") &&
+            join_path(out, cap, sub, mod_name) && file_exists(out)) {
+            return true;
+        }
+        if (join_path(out, cap, dir, mod_name) && file_exists(out)) {
+            return true;
+        }
+        if (join_path(sub, MAX_PATH, dir, L"..\\modules") &&
+            join_path(out, cap, sub, mod_name) && file_exists(out)) {
             return true;
         }
     }
 
-    wchar_t profile[MAX_PATH];
-    n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
-    if (n > 0 && n < MAX_PATH && join_path(dir, MAX_PATH, profile, L"apps\\ryzenadj-win64") &&
-        join_path(out, cap, dir, L"WinRing0x64.sys") && file_exists(out)) {
+    if (join_path(out, cap, L"C:\\Program Files\\PawnIO\\modules", mod_name) && file_exists(out)) {
         return true;
     }
     return false;
 }
 
-static bool ensure_winring_service(const wchar_t *sys_path) {
-    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
-    if (!scm) {
+static HANDLE open_pawnio_device(void) {
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE h = CreateFileW(L"\\\\.\\GlobalRoot\\Device\\PawnIO",
+                           GENERIC_READ | GENERIC_WRITE, share, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        return h;
+    }
+    return CreateFileW(L"\\\\.\\PawnIO",
+                       GENERIC_READ | GENERIC_WRITE, share, NULL,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+static bool load_signed_module(HANDLE dev, const wchar_t *path) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
         return false;
     }
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 ||
+        (uint64_t)sz.QuadPart > PAWNIO_MAX_MODULE_LEN) {
+        CloseHandle(f);
+        return false;
+    }
+
+    DWORD len = (DWORD)sz.QuadPart;
+    uint8_t *buf = (uint8_t *)malloc(len);
+    if (!buf) {
+        CloseHandle(f);
+        return false;
+    }
+
+    DWORD read_n = 0;
+    BOOL read_ok = ReadFile(f, buf, len, &read_n, NULL);
+    CloseHandle(f);
+
     bool ok = false;
-    SC_HANDLE svc = OpenServiceW(scm, L"WinRing0_1_2_0", SERVICE_START | SERVICE_CHANGE_CONFIG);
-    if (!svc) {
-        svc = CreateServiceW(
-            scm,
-            L"WinRing0_1_2_0",
-            L"WinRing0_1_2_0",
-            SERVICE_ALL_ACCESS,
-            SERVICE_KERNEL_DRIVER,
-            SERVICE_DEMAND_START,
-            SERVICE_ERROR_NORMAL,
-            sys_path,
-            NULL, NULL, NULL, NULL, NULL);
-    } else if (!ChangeServiceConfigW(
-                   svc, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
-                   sys_path, NULL, NULL, NULL, NULL, NULL, NULL)) {
-        CloseServiceHandle(svc);
-        CloseServiceHandle(scm);
-        return false;
+    if (read_ok && read_n == len) {
+        DWORD ret = 0;
+        ok = DeviceIoControl(dev, IOCTL_PIO_LOAD_BINARY, buf, len,
+                             NULL, 0, &ret, NULL) != FALSE;
     }
-    if (svc) {
-        ok = StartServiceW(svc, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
-        CloseServiceHandle(svc);
-    }
-    CloseServiceHandle(scm);
+    free(buf);
     return ok;
 }
 
-static HANDLE open_winring_device(void) {
-    return CreateFileW(L"\\\\.\\WinRing0_1_2_0", GENERIC_READ | GENERIC_WRITE,
-                       0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-}
+static bool pawnio_exec1(HANDLE dev, const char *fn_name, uint64_t arg0, uint64_t *out) {
+    size_t nlen = strlen(fn_name);
+    if (nlen >= PAWNIO_FN_NAME_LEN) {
+        return false;
+    }
+    PawnIoExec1 req;
+    memset(&req, 0, sizeof(req));
+    memcpy(req.fn, fn_name, nlen);
+    req.arg0 = arg0;
 
-static bool ols_read_pci(HANDLE dev, ULONG addr, ULONG off, DWORD *out) {
-    OlsReadPciIn in = { addr, off };
     DWORD ret = 0;
-    return DeviceIoControl(dev, IOCTL_OLS_READ_PCI_CONFIG, &in, sizeof(in),
+    return DeviceIoControl(dev, IOCTL_PIO_EXECUTE_FN, &req, sizeof(req),
                            out, sizeof(*out), &ret, NULL) != FALSE &&
            ret == sizeof(*out);
 }
 
-static bool ols_write_pci(HANDLE dev, ULONG addr, ULONG off, DWORD val) {
-    OlsWritePciIn in = { addr, off, val };
-    DWORD ret = 0;
-    return DeviceIoControl(dev, IOCTL_OLS_WRITE_PCI_CONFIG, &in, sizeof(in),
-                           NULL, 0, &ret, NULL) != FALSE;
+static void disconnect_device(CpuTempCollector *t) {
+    if (t->dev) {
+        CloseHandle((HANDLE)t->dev);
+        t->dev = NULL;
+    }
+    t->active = false;
+    t->retry_countdown = PAWNIO_RETRY_TICKS;
 }
 
-static bool ols_read_msr(HANDLE dev, ULONG index, uint64_t *out) {
-    DWORD ret = 0;
-    return DeviceIoControl(dev, IOCTL_OLS_READ_MSR, &index, sizeof(index),
-                           out, sizeof(*out), &ret, NULL) != FALSE &&
-           ret == sizeof(*out);
-}
-
-void cpu_temp_init(CpuTempCollector *t) {
-    t->vendor = detect_cpu_vendor();
-    t->intel_tj_max = 100;
-    if (t->vendor == CPU_VENDOR_UNKNOWN) {
-        return;
+static bool try_connect(CpuTempCollector *t) {
+    const wchar_t *mod_name = module_name_for_vendor(t->vendor);
+    if (!mod_name) {
+        return false;
     }
-
-    // Talk directly to \\.\WinRing0_1_2_0 instead of WinRing0x64.dll, which requires
-    // WinRing0x64.sys next to the host .exe even when the driver service is already running.
-    HANDLE dev = open_winring_device();
-    if (dev == INVALID_HANDLE_VALUE) {
-        wchar_t sys_path[MAX_PATH];
-        if (resolve_sys_path(sys_path, MAX_PATH) && ensure_winring_service(sys_path)) {
-            dev = open_winring_device();
-        }
+    wchar_t mod_path[MAX_PATH];
+    if (!resolve_module_path(mod_name, mod_path, MAX_PATH)) {
+        return false;
     }
+    HANDLE dev = open_pawnio_device();
     if (dev == INVALID_HANDLE_VALUE) {
-        return;
+        return false;
+    }
+    if (!load_signed_module(dev, mod_path)) {
+        CloseHandle(dev);
+        return false;
     }
 
     t->dev = dev;
     t->active = true;
-
-    // Shared with ryzenadj / HWiNFO to serialize PCI SMN index/data (0x60/0x64) pairs.
-    t->pci_mutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
-    if (!t->pci_mutex) {
-        t->pci_mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_PCI");
-    }
+    t->retry_countdown = 0;
 
     if (t->vendor == CPU_VENDOR_INTEL) {
         uint64_t msr = 0;
-        if (ols_read_msr(dev, 0x1A2u, &msr)) {
+        if (pawnio_exec1(dev, "ioctl_read_msr", 0x1A2ull, &msr)) {
             uint8_t tj = (uint8_t)((msr >> 16) & 0xFFu);
             if (tj >= 60 && tj <= 125) {
                 t->intel_tj_max = tj;
             }
         }
     }
+    return true;
+}
+
+static bool is_process_elevated(void) {
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        return false;
+    }
+    TOKEN_ELEVATION elev;
+    DWORD len = 0;
+    bool elevated = GetTokenInformation(tok, TokenElevation, &elev, sizeof(elev), &len) != FALSE &&
+                    elev.TokenIsElevated != 0;
+    CloseHandle(tok);
+    return elevated;
+}
+
+void cpu_temp_init(CpuTempCollector *t) {
+    t->vendor = detect_cpu_vendor();
+    t->intel_tj_max = 100;
+    t->retry_countdown = 0;
+    t->elevated = is_process_elevated();
+    // PawnIO restricts \Device\PawnIO to SYSTEM and Administrators; skip when non-elevated.
+    if (!t->elevated || t->vendor == CPU_VENDOR_UNKNOWN) {
+        return;
+    }
+
+    // Shared with HWiNFO / LibreHardwareMonitor to serialize SMN index/data (0x60/0x64) pairs.
+    t->pci_mutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
+    if (!t->pci_mutex) {
+        t->pci_mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_PCI");
+    }
+
+    if (!try_connect(t)) {
+        t->retry_countdown = PAWNIO_RETRY_TICKS;
+    }
 }
 
 int16_t cpu_temp_read(CpuTempCollector *t) {
-    if (!t->active || !t->dev) {
+    if (!t->elevated || t->vendor == CPU_VENDOR_UNKNOWN) {
         return -1;
     }
+    if (!t->active) {
+        if (t->retry_countdown > 0) {
+            --t->retry_countdown;
+            return -1;
+        }
+        if (!try_connect(t)) {
+            t->retry_countdown = PAWNIO_RETRY_TICKS;
+            return -1;
+        }
+    }
+
     HANDLE dev = (HANDLE)t->dev;
     switch (t->vendor) {
     case CPU_VENDOR_AMD: {
@@ -213,17 +280,24 @@ int16_t cpu_temp_read(CpuTempCollector *t) {
                 return -1;
             }
         }
-        DWORD raw = 0;
-        bool ok = ols_write_pci(dev, 0u, 0x60u, 0x00059800u) &&
-                  ols_read_pci(dev, 0u, 0x64u, &raw);
+        uint64_t raw = 0;
+        bool ok = pawnio_exec1(dev, "ioctl_read_smn", 0x00059800ull, &raw);
         if (locked) {
             ReleaseMutex((HANDLE)t->pci_mutex);
         }
-        return ok ? decode_amd_smn_temp(raw) : -1;
+        if (!ok) {
+            disconnect_device(t);
+            return -1;
+        }
+        return decode_amd_smn_temp((uint32_t)raw);
     }
     case CPU_VENDOR_INTEL: {
         uint64_t msr = 0;
-        if (ols_read_msr(dev, 0x19Cu, &msr) && (msr & 0x80000000ull)) {
+        if (!pawnio_exec1(dev, "ioctl_read_msr", 0x19Cull, &msr)) {
+            disconnect_device(t);
+            return -1;
+        }
+        if (msr & 0x80000000ull) {
             uint8_t delta = (uint8_t)((msr >> 16) & 0x7Fu);
             int16_t c = (int16_t)t->intel_tj_max - (int16_t)delta;
             return (c >= 1 && c <= 130) ? c : -1;

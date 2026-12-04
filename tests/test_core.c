@@ -88,7 +88,15 @@ static void test_format_rate(void) {
 
 static void test_format_overlay_line(void) {
     static const Metrics full = {
-        .cpu_pct = 12, .cpu_temp_c = 54,
+        .cpu_pct = 12, .show_cpu_temp = true, .cpu_temp_c = 54,
+        .ram_used_mb = 6554, .ram_total_mb = 15667,
+        .gpu_pct = 8, .gpu_temp_c = 49,
+        .vram_used_mb = 1229, .vram_total_mb = 2048,
+        .battery_pct = 84, .ac_plugged = true,
+        .net_down_bps = 124 * 1024, .net_up_bps = 18 * 1024,
+    };
+    static const Metrics non_admin = {
+        .cpu_pct = 12, .show_cpu_temp = false, .cpu_temp_c = -1,
         .ram_used_mb = 6554, .ram_total_mb = 15667,
         .gpu_pct = 8, .gpu_temp_c = 49,
         .vram_used_mb = 1229, .vram_total_mb = 2048,
@@ -96,7 +104,7 @@ static void test_format_overlay_line(void) {
         .net_down_bps = 124 * 1024, .net_up_bps = 18 * 1024,
     };
     static const Metrics desktop_missing = {
-        .cpu_pct = 12, .cpu_temp_c = -1,
+        .cpu_pct = 12, .show_cpu_temp = true, .cpu_temp_c = -1,
         .ram_used_mb = 6554, .ram_total_mb = 15667,
         .gpu_pct = -1, .gpu_temp_c = -1,
         .vram_used_mb = -1, .vram_total_mb = 2048,
@@ -108,12 +116,14 @@ static void test_format_overlay_line(void) {
         uint32_t       mask;
         const wchar_t *want;
     } cases[] = {
-        { &full, METRIC_ALL, L" CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | \x2193" L"124K \x2191" L"18K | BAT 84%+ " },
-        { &full, METRIC_ALL & ~METRIC_NET, L" CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | BAT 84%+ " },
-        { &full, METRIC_CPU | METRIC_BAT, L" CPU 12% 54\x00B0 | BAT 84%+ " },
-        { &full, METRIC_NET, L" \x2193" L"124K \x2191" L"18K " },
+        { &full, METRIC_ALL, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | \x2193" L"124K \x2191" L"18K | BAT 84%+" },
+        { &full, METRIC_DEFAULT, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G" },
+        { &non_admin, METRIC_DEFAULT, L"CPU 12% | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G" },
+        { &full, METRIC_ALL & ~METRIC_NET, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | BAT 84%+" },
+        { &full, METRIC_CPU | METRIC_BAT, L"CPU 12% 54\x00B0 | BAT 84%+" },
+        { &full, METRIC_NET, L"\x2193" L"124K \x2191" L"18K" },
         { &full, 0u, L"" },
-        { &desktop_missing, METRIC_ALL, L" CPU 12% --\x00B0 | GPU --% --\x00B0 | RAM 6.4/15.3G | VRAM -- | \x2193" L"0B \x2191" L"0B " },
+        { &desktop_missing, METRIC_ALL, L"CPU 12% --\x00B0 | GPU --% --\x00B0 | RAM 6.4/15.3G | VRAM -- | \x2193" L"0B \x2191" L"0B" },
         { &desktop_missing, METRIC_BAT, L"" },
     };
     for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
