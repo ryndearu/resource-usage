@@ -7,7 +7,7 @@ void collector_init(Collector *c) {
     gpu_collect_init(&c->gpu);
 }
 
-void collector_sample(Collector *c, uint64_t now_ms, Metrics *out) {
+void collector_sample(Collector *c, uint64_t now_ms, uint32_t mask, Metrics *out) {
     memset(out, 0, sizeof(*out));
     out->cpu_temp_c = -1;
     out->gpu_pct = -1;
@@ -16,10 +16,27 @@ void collector_sample(Collector *c, uint64_t now_ms, Metrics *out) {
     out->vram_total_mb = -1;
     out->battery_pct = -1;
 
-    sys_collect_sample(&c->sys, out);
-    out->cpu_temp_c = cpu_temp_read(&c->cpu_temp);
-    net_collect_sample(&c->net, now_ms, out);
-    gpu_collect_sample(&c->gpu, out);
+    if (mask & (METRIC_CPU | METRIC_RAM | METRIC_BAT)) {
+        sys_collect_sample(&c->sys, out);
+    } else {
+        c->sys.has_prev = false;
+    }
+
+    if (mask & METRIC_CPU) {
+        out->cpu_temp_c = cpu_temp_read(&c->cpu_temp);
+    }
+
+    if (mask & (METRIC_GPU | METRIC_VRAM)) {
+        gpu_collect_sample(&c->gpu, out);
+    } else {
+        c->gpu.has_prev_node = false;
+    }
+
+    if (mask & METRIC_NET) {
+        net_collect_sample(&c->net, now_ms, out);
+    } else {
+        c->net.has_prev = false;
+    }
 }
 
 void collector_shutdown(Collector *c) {

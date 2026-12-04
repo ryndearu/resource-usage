@@ -19,7 +19,7 @@
 
 ## Architecture Notes
 
-- `src/metrics.c`: zero-allocation integer UTF-16 formatter (`" CPU ... | GPU ... | RAM ... | VRAM ... | ↓... ↑... | BAT ... "`; omits `BAT` when no battery is present).
-- `src/overlay.c` + `src/text_alpha.c`: click-through layered top-right window (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) rendering `12px Consolas` (`FW_NORMAL`, `CLEARTYPE_NATURAL_QUALITY` + Rec.601 luma + gamma lift + 4-neighbor rim & 1px drop shadow) into a single reusable 32-bit BGRA DIB via `UpdateLayeredWindow`.
+- `src/metrics.c`: zero-allocation integer UTF-16 formatter (`MetricFlags` bitmask for `" CPU ... | GPU ... | RAM ... | VRAM ... | ↓... ↑... | BAT ... "`; omits `BAT` when no battery is present) and `OpacityStep` (`70%`–`100%`, default `80%` = `204`).
+- `src/overlay.c` + `src/surface.c` + `src/text_alpha.c` + `src/tray.c`: click-through layered top-right window (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) rendering translucent `12px Consolas` (`FW_NORMAL`, `CLEARTYPE_NATURAL_QUALITY` + Rec.601 luma + gamma lift + 4-neighbor rim & 1px drop shadow) via `UpdateLayeredWindow`, with tray `Metrics` toggles (skipping disabled collectors) and `Opacity` (`70%`/`80%`/`90%`/`100%`) presets.
 - `src/collect_gpu.c`: one-shot `DXGI` startup adapter discovery (unloads `dxgi.dll`), x64 `D3DKMTQueryStatistics` (`sizeof == 808`, `SEGMENT = 3`, `NODE = 5`, `Aperture` at offset `40`, input union at `800`) with single-counter PDH fallback, and `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA = 62)` for GPU Temp.
 - `src/collect_cpu_temp.c`: direct `DeviceIoControl` to `\\.\WinRing0_1_2_0` (auto-starts `WinRing0x64.sys` from `%WINRING0_DIR%`, exe dir, or `%USERPROFILE%\apps\ryzenadj-win64` via SCM when elevated), serializes AMD SMN `0x60`/`0x64` (`0x00059800`) via `Global\Access_PCI`, and supports Intel MSR `0x19C`/`0x1A2`.

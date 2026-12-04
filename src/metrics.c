@@ -78,6 +78,25 @@ static void wbuf_rate(WBuf *b, uint64_t bps) {
     wbuf_ch(b, L'G');
 }
 
+static void wbuf_sep(WBuf *b, bool *any) {
+    if (!*any) {
+        wbuf_ch(b, L' ');
+        *any = true;
+    } else {
+        wbuf_str(b, L" | ");
+    }
+}
+
+uint8_t opacity_step_to_alpha(OpacityStep step) {
+    switch (step) {
+    case OPACITY_70:  return 179u;
+    case OPACITY_80:  return 204u;
+    case OPACITY_90:  return 230u;
+    case OPACITY_100: return 255u;
+    }
+    return 204u;
+}
+
 uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
                        uint64_t curr_idle, uint64_t curr_total) {
     if (curr_total <= prev_total) {
@@ -123,52 +142,68 @@ void format_rate_w(uint64_t bytes_per_sec, wchar_t *out, size_t cap) {
     b.buf[b.len] = L'\0';
 }
 
-size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
+size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t cap) {
     if (cap == 0) {
         return 0;
     }
     WBuf b = { out, cap, 0 };
+    bool any = false;
 
-    wbuf_str(&b, L" CPU ");
-    wbuf_u64(&b, m->cpu_pct);
-    wbuf_str(&b, L"% ");
-    wbuf_temp(&b, m->cpu_temp_c);
-
-    wbuf_str(&b, L" | GPU ");
-    if (m->gpu_pct >= 0) {
-        wbuf_u64(&b, (uint64_t)m->gpu_pct);
-        wbuf_ch(&b, L'%');
-    } else {
-        wbuf_str(&b, L"--%");
+    if (mask & METRIC_CPU) {
+        wbuf_sep(&b, &any);
+        wbuf_str(&b, L"CPU ");
+        wbuf_u64(&b, m->cpu_pct);
+        wbuf_str(&b, L"% ");
+        wbuf_temp(&b, m->cpu_temp_c);
     }
-    wbuf_ch(&b, L' ');
-    wbuf_temp(&b, m->gpu_temp_c);
 
-    wbuf_str(&b, L" | RAM ");
-    wbuf_gb(&b, m->ram_used_mb);
-    wbuf_ch(&b, L'/');
-    wbuf_gb(&b, m->ram_total_mb);
-    wbuf_ch(&b, L'G');
+    if (mask & METRIC_GPU) {
+        wbuf_sep(&b, &any);
+        wbuf_str(&b, L"GPU ");
+        if (m->gpu_pct >= 0) {
+            wbuf_u64(&b, (uint64_t)m->gpu_pct);
+            wbuf_ch(&b, L'%');
+        } else {
+            wbuf_str(&b, L"--%");
+        }
+        wbuf_ch(&b, L' ');
+        wbuf_temp(&b, m->gpu_temp_c);
+    }
 
-    wbuf_str(&b, L" | VRAM ");
-    if (m->vram_used_mb >= 0 && m->vram_total_mb > 0) {
-        wbuf_gb(&b, (uint32_t)m->vram_used_mb);
+    if (mask & METRIC_RAM) {
+        wbuf_sep(&b, &any);
+        wbuf_str(&b, L"RAM ");
+        wbuf_gb(&b, m->ram_used_mb);
         wbuf_ch(&b, L'/');
-        wbuf_gb(&b, (uint32_t)m->vram_total_mb);
+        wbuf_gb(&b, m->ram_total_mb);
         wbuf_ch(&b, L'G');
-    } else {
-        wbuf_str(&b, L"--");
     }
 
-    wbuf_str(&b, L" | ");
-    wbuf_ch(&b, 0x2193);
-    wbuf_rate(&b, m->net_down_bps);
-    wbuf_ch(&b, L' ');
-    wbuf_ch(&b, 0x2191);
-    wbuf_rate(&b, m->net_up_bps);
+    if (mask & METRIC_VRAM) {
+        wbuf_sep(&b, &any);
+        wbuf_str(&b, L"VRAM ");
+        if (m->vram_used_mb >= 0 && m->vram_total_mb > 0) {
+            wbuf_gb(&b, (uint32_t)m->vram_used_mb);
+            wbuf_ch(&b, L'/');
+            wbuf_gb(&b, (uint32_t)m->vram_total_mb);
+            wbuf_ch(&b, L'G');
+        } else {
+            wbuf_str(&b, L"--");
+        }
+    }
 
-    if (m->battery_pct >= 0) {
-        wbuf_str(&b, L" | BAT ");
+    if (mask & METRIC_NET) {
+        wbuf_sep(&b, &any);
+        wbuf_ch(&b, 0x2193);
+        wbuf_rate(&b, m->net_down_bps);
+        wbuf_ch(&b, L' ');
+        wbuf_ch(&b, 0x2191);
+        wbuf_rate(&b, m->net_up_bps);
+    }
+
+    if ((mask & METRIC_BAT) && m->battery_pct >= 0) {
+        wbuf_sep(&b, &any);
+        wbuf_str(&b, L"BAT ");
         wbuf_u64(&b, (uint64_t)m->battery_pct);
         wbuf_ch(&b, L'%');
         if (m->ac_plugged) {
@@ -176,7 +211,9 @@ size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
         }
     }
 
-    wbuf_ch(&b, L' ');
+    if (any) {
+        wbuf_ch(&b, L' ');
+    }
     b.buf[b.len] = L'\0';
     return b.len;
 }

@@ -70,7 +70,7 @@ typedef struct {
 } Collector;
 
 void collector_init(Collector *c);
-void collector_sample(Collector *c, uint64_t now_ms, Metrics *out);
+void collector_sample(Collector *c, uint64_t now_ms, uint32_t mask, Metrics *out);
 void collector_shutdown(Collector *c);
 
 void sys_collect_sample(SysCollector *s, Metrics *out);

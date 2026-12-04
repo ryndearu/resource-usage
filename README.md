@@ -8,14 +8,14 @@ Minimal, always-on-top, click-through single-line resource usage overlay pinned 
 
 ## Highlights
 
-- **Tiny footprint:** ~75 KB standalone `.exe`, ~2 MB private RAM, `2000 ms` event-driven `WM_TIMER` loop (`0%` CPU when hidden).
-- **Unobtrusive UI:** Transparent background with `12px Consolas` Regular monospace (ClearType-to-luma + gamma lift + subtle rim/shadow, readable on light and dark windows), `WS_EX_TRANSPARENT` click-through (never blocks maximized Close buttons), hidden from Taskbar and `Alt+Tab`.
-- **System Tray controls:** Left-click tray icon to Hide/Show (pauses timer); right-click for `Hide/Show Overlay` and `Exit`. Single-instance mutex prevents duplicates.
+- **Tiny footprint:** ~76 KB standalone `.exe`, ~2 MB private RAM, `2000 ms` event-driven `WM_TIMER` loop (`0%` CPU when hidden; disabled metrics skip polling).
+- **Unobtrusive UI:** Translucent (default `80%`, selectable `70%` / `80%` / `90%` / `100%` via DWM `SourceConstantAlpha`) transparent-background `12px Consolas` Regular monospace (ClearType-to-luma + gamma lift + subtle rim/shadow, readable on light and dark windows), `WS_EX_TRANSPARENT` click-through (never blocks maximized Close buttons), hidden from Taskbar and `Alt+Tab`.
+- **System Tray controls:** Left-click tray icon to Hide/Show (pauses timer); right-click for `Hide/Show Overlay`, `Metrics` toggles (`CPU`, `GPU`, `RAM`, `VRAM`, `Network`, `Battery`), `Opacity` (`70%`–`100%` in `+10%` steps), and `Exit`. Single-instance mutex prevents duplicates.
 - **Metrics:**
   - **CPU %, RAM GB, Battery %:** `GetSystemTimes`, `GlobalMemoryStatusEx`, `GetSystemPowerStatus` (`BAT` omitted on desktops).
   - **CPU Temp:** Direct `DeviceIoControl` to `\\.\WinRing0_1_2_0` (auto-starts `WinRing0x64.sys` when run elevated; AMD SMN `0x00059800` with `Global\Access_PCI` lock, Intel MSR `0x19C`/`0x1A2`); gracefully renders `--°` if unavailable.
   - **GPU %, GPU Temp, VRAM GB:** One-shot `DXGI` adapter discovery + `D3DKMTQueryStatistics` (hardware nodes & dedicated segments, PDH fallback) + `D3DKMTQueryAdapterInfo` (`KMTQAITYPE_ADAPTERPERFDATA`).
-  - **Network ↓/↑:** 64-bit `GetIfTable2` filtered to active physical non-filter NICs.
+  - **Network ↓/↑:** 64-bit `GetIfTable2` filtered to active physical non-filter NICs (skipped when toggled off).
 
 ## Build & Test
 
@@ -48,6 +48,7 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
 - `src/collect_cpu_temp.c` — `WinRing0x64` AMD/Intel temperature reader
 - `src/collect_gpu.c` — `DXGI` + `D3DKMT` GPU %, temp, and VRAM
 - `src/collect_net.c` — 64-bit network Rx/Tx rates
-- `src/overlay.{h,c}` — click-through layered window, 32-bit DIB outlined-text compositor
-- `src/tray.{h,c}` — `Shell_NotifyIconW` icon, `TaskbarCreated` recovery, context menu
+- `src/surface.{h,c}` — reusable 32-bit BGRA DIB surface and `UpdateLayeredWindow` presenter
+- `src/overlay.{h,c}` — click-through layered window, timer loop, metric/opacity command handling
+- `src/tray.{h,c}` — `Shell_NotifyIconW` icon, `TaskbarCreated` recovery, Metrics/Opacity context menu
 - `tests/test_core.c` — unit tests for formatting, math, and pixel compositing

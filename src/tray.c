@@ -32,16 +32,103 @@ void tray_init(Tray *t, HWND hwnd) {
     tray_restore(t);
 }
 
-void tray_show_menu(const Tray *t, bool overlay_visible) {
+static UINT opacity_menu_id(OpacityStep step) {
+    switch (step) {
+    case OPACITY_70:  return IDM_OPACITY_70;
+    case OPACITY_80:  return IDM_OPACITY_80;
+    case OPACITY_90:  return IDM_OPACITY_90;
+    case OPACITY_100: return IDM_OPACITY_100;
+    }
+    return IDM_OPACITY_80;
+}
+
+static HMENU build_metrics_submenu(uint32_t mask) {
+    static const struct {
+        UINT           id;
+        uint32_t       flag;
+        const wchar_t *label;
+    } items[] = {
+        { IDM_METRIC_CPU,  METRIC_CPU,  L"CPU" },
+        { IDM_METRIC_GPU,  METRIC_GPU,  L"GPU" },
+        { IDM_METRIC_RAM,  METRIC_RAM,  L"RAM" },
+        { IDM_METRIC_VRAM, METRIC_VRAM, L"VRAM" },
+        { IDM_METRIC_NET,  METRIC_NET,  L"Network" },
+        { IDM_METRIC_BAT,  METRIC_BAT,  L"Battery" },
+    };
+    HMENU sub = CreatePopupMenu();
+    if (!sub) {
+        return NULL;
+    }
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); ++i) {
+        UINT flags = MF_STRING | ((mask & items[i].flag) ? MF_CHECKED : MF_UNCHECKED);
+        if (!AppendMenuW(sub, flags, items[i].id, items[i].label)) {
+            DestroyMenu(sub);
+            return NULL;
+        }
+    }
+    return sub;
+}
+
+static HMENU build_opacity_submenu(OpacityStep opacity) {
+    static const struct {
+        UINT           id;
+        const wchar_t *label;
+    } items[] = {
+        { IDM_OPACITY_70,  L"70%" },
+        { IDM_OPACITY_80,  L"80%" },
+        { IDM_OPACITY_90,  L"90%" },
+        { IDM_OPACITY_100, L"100%" },
+    };
+    HMENU sub = CreatePopupMenu();
+    if (!sub) {
+        return NULL;
+    }
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); ++i) {
+        if (!AppendMenuW(sub, MF_STRING, items[i].id, items[i].label)) {
+            DestroyMenu(sub);
+            return NULL;
+        }
+    }
+    CheckMenuRadioItem(sub, IDM_OPACITY_70, IDM_OPACITY_100,
+                       opacity_menu_id(opacity), MF_BYCOMMAND);
+    return sub;
+}
+
+void tray_show_menu(const Tray *t, bool overlay_visible,
+                    uint32_t metric_mask, OpacityStep opacity) {
     HMENU menu = CreatePopupMenu();
     if (!menu) {
         return;
     }
-    bool built =
-        AppendMenuW(menu, MF_STRING, IDM_TRAY_TOGGLE,
-                    overlay_visible ? L"Hide Overlay" : L"Show Overlay") &&
-        AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
-        AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, L"Exit");
+    HMENU m_sub = build_metrics_submenu(metric_mask);
+    HMENU o_sub = build_opacity_submenu(opacity);
+    if (!m_sub || !o_sub) {
+        if (m_sub) DestroyMenu(m_sub);
+        if (o_sub) DestroyMenu(o_sub);
+        DestroyMenu(menu);
+        return;
+    }
+
+    bool built = AppendMenuW(menu, MF_STRING, IDM_TRAY_TOGGLE,
+                             overlay_visible ? L"Hide Overlay" : L"Show Overlay") &&
+                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    if (built && AppendMenuW(menu, MF_POPUP, (UINT_PTR)m_sub, L"Metrics")) {
+        m_sub = NULL; // Owned by parent menu once attached.
+    } else {
+        built = false;
+    }
+    if (built && AppendMenuW(menu, MF_POPUP, (UINT_PTR)o_sub, L"Opacity")) {
+        o_sub = NULL;
+    } else {
+        built = false;
+    }
+    if (built) {
+        built = AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
+                AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, L"Exit");
+    }
+
+    if (m_sub) DestroyMenu(m_sub);
+    if (o_sub) DestroyMenu(o_sub);
 
     POINT pt = { 0, 0 };
     if (built && GetCursorPos(&pt)) {

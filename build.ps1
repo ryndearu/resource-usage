@@ -55,7 +55,7 @@ $releaseArgs = $common + @(
     '-ffunction-sections', '-fdata-sections',
     '-municode',
     '-Isrc',
-    'src/main.c', 'src/metrics.c', 'src/text_alpha.c', 'src/overlay.c', 'src/tray.c',
+    'src/main.c', 'src/metrics.c', 'src/text_alpha.c', 'src/surface.c', 'src/overlay.c', 'src/tray.c',
     'src/collect.c', 'src/collect_sys.c', 'src/collect_cpu_temp.c',
     'src/collect_net.c', 'src/collect_gpu.c',
     '-o', 'build/resource-usage.exe',
