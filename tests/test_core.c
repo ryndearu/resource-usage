@@ -97,17 +97,22 @@ static void test_format_rate(void) {
         uint64_t       bps;
         const wchar_t *want;
     } cases[] = {
-        { 0, L"0B" },
-        { 950, L"950B" },
-        { 124ull * 1024, L"124K" },
-        { 4ull * 1024 * 1024 + 512ull * 1024, L"4.5M" },
-        { 25ull * 1024 * 1024, L"25M" },
-        { 2ull * 1024 * 1024 * 1024, L"2.0G" },
-        { UINT64_MAX, L"17179869183.9G" },
+        { 0, L"0.00K" },
+        { 595, L"0.58K" },
+        { 10239, L"10.0K" },
+        { 18ull * 1024, L"18.0K" },
+        { 100ull * 1024 - 1, L"0.10M" },
+        { 124ull * 1024, L"0.12M" },
+        { 4ull * 1024 * 1024 + 512ull * 1024, L"4.50M" },
+        { 24ull * 1024 * 1024 + 307ull * 1024, L"24.3M" },
+        { 100ull * 1024 * 1024, L"0.10G" },
+        { 2ull * 1024 * 1024 * 1024, L"2.00G" },
+        { UINT64_MAX, L"99.9G" },
     };
     for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
         wchar_t buf[32];
         format_rate_w(cases[i].bps, buf, ARRAY_LEN(buf));
+        CHECK(wcslen(buf) == 5);
         CHECK(wcscmp(buf, cases[i].want) == 0);
     }
 }
@@ -142,14 +147,14 @@ static void test_format_overlay_line(void) {
         uint32_t       mask;
         const wchar_t *want;
     } cases[] = {
-        { &full, METRIC_ALL, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | \x2193" L"124K \x2191" L"18K | BAT 84%+" },
+        { &full, METRIC_ALL, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | \x2193" L"0.12M \x2191" L"18.0K | BAT 84%+" },
         { &full, METRIC_DEFAULT, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G" },
         { &non_admin, METRIC_DEFAULT, L"CPU 12% | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G" },
         { &full, METRIC_ALL & ~METRIC_NET, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | BAT 84%+" },
         { &full, METRIC_CPU | METRIC_BAT, L"CPU 12% 54\x00B0 | BAT 84%+" },
-        { &full, METRIC_NET, L"\x2193" L"124K \x2191" L"18K" },
+        { &full, METRIC_NET, L"\x2193" L"0.12M \x2191" L"18.0K" },
         { &full, 0u, L"" },
-        { &desktop_missing, METRIC_ALL, L"CPU 12% --\x00B0 | GPU --% --\x00B0 | RAM 6.4/15.3G | VRAM -- | \x2193" L"0B \x2191" L"0B" },
+        { &desktop_missing, METRIC_ALL, L"CPU 12% --\x00B0 | GPU --% --\x00B0 | RAM 6.4/15.3G | VRAM -- | \x2193" L"0.00K \x2191" L"0.00K" },
         { &desktop_missing, METRIC_BAT, L"" },
     };
     for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {

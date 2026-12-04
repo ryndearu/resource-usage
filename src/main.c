@@ -24,11 +24,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     (void)cmd;
     (void)show;
 
-    // Suppress modal OS error dialogs, block CWD DLL hijacking, and yield CPU to foreground apps.
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    SetDllDirectoryW(L"");
-    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-
     HANDLE mutex = CreateMutexW(NULL, TRUE, L"Local\\MinimalResourceUsageOverlay");
     if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (mutex) {

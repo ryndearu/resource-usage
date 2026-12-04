@@ -117,13 +117,7 @@ static bool resolve_module_path(const wchar_t *mod_name, wchar_t *out, size_t ca
 
 static HANDLE open_pawnio_device(void) {
     DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    HANDLE h = CreateFileW(L"\\\\.\\GlobalRoot\\Device\\PawnIO",
-                           GENERIC_READ | GENERIC_WRITE, share, NULL,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h != INVALID_HANDLE_VALUE) {
-        return h;
-    }
-    return CreateFileW(L"\\\\.\\PawnIO",
+    return CreateFileW(L"\\\\.\\GlobalRoot\\Device\\PawnIO",
                        GENERIC_READ | GENERIC_WRITE, share, NULL,
                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 }

@@ -52,16 +52,10 @@ typedef struct {
     uint64_t  qpc_freq;
     bool      has_prev_node;
     bool      ready;
-    void     *pdh_dll;
-    void     *pdh_query;
-    void     *pdh_vram_counter;
     GenericFn fn_open_luid;
     GenericFn fn_close_adapter;
     GenericFn fn_query_info;
     GenericFn fn_query_stats;
-    GenericFn fn_pdh_collect;
-    GenericFn fn_pdh_get;
-    GenericFn fn_pdh_close;
 } GpuCollector;
 
 typedef struct {

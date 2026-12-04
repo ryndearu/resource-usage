@@ -5,7 +5,6 @@
 #include <dxgi.h>
 #include <limits.h>
 #include <string.h>
-#include <wchar.h>
 
 typedef LONG NTSTATUS;
 typedef UINT D3DKMT_HANDLE;
@@ -62,19 +61,6 @@ typedef NTSTATUS (WINAPI *FnQueryAdapterInfo)(const KmtQueryAdapterInfo *);
 typedef NTSTATUS (WINAPI *FnQueryStatistics)(KmtQueryStatistics *);
 typedef HRESULT  (WINAPI *FnCreateDXGIFactory1)(REFIID, void **);
 
-typedef LONG (WINAPI *FnPdhOpenQueryW)(LPCWSTR, DWORD_PTR, HANDLE *);
-typedef LONG (WINAPI *FnPdhAddEnglishCounterW)(HANDLE, LPCWSTR, DWORD_PTR, HANDLE *);
-typedef LONG (WINAPI *FnPdhCollectQueryData)(HANDLE);
-typedef LONG (WINAPI *FnPdhGetFormattedCounterValue)(HANDLE, DWORD, LPDWORD, void *);
-typedef LONG (WINAPI *FnPdhCloseQuery)(HANDLE);
-
-typedef struct {
-    DWORD   c_status;
-    int64_t large_value;
-} PdhFmtCounterValue;
-
-#define PDH_FMT_LARGE 0x00000400u
-
 static const GUID k_iid_dxgi_factory1 = {
     0x770aae78u, 0xf26fu, 0x4dbau, { 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87 }
 };
@@ -85,7 +71,7 @@ static int32_t bytes_to_mb_clamped(uint64_t bytes) {
 }
 
 static bool discover_primary_gpu(GpuCollector *g) {
-    HMODULE dxgi = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
     if (!dxgi) {
         return false;
     }
@@ -119,43 +105,6 @@ static bool discover_primary_gpu(GpuCollector *g) {
     }
     FreeLibrary(dxgi);
     return found;
-}
-
-static void init_pdh_vram_fallback(GpuCollector *g) {
-    HMODULE pdh = LoadLibraryExW(L"pdh.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!pdh) {
-        return;
-    }
-    FnPdhOpenQueryW open_q = (FnPdhOpenQueryW)(GenericFn)GetProcAddress(pdh, "PdhOpenQueryW");
-    FnPdhAddEnglishCounterW add_c =
-        (FnPdhAddEnglishCounterW)(GenericFn)GetProcAddress(pdh, "PdhAddEnglishCounterW");
-    g->fn_pdh_collect = (GenericFn)GetProcAddress(pdh, "PdhCollectQueryData");
-    g->fn_pdh_get     = (GenericFn)GetProcAddress(pdh, "PdhGetFormattedCounterValue");
-    g->fn_pdh_close   = (GenericFn)GetProcAddress(pdh, "PdhCloseQuery");
-
-    wchar_t path[128];
-    int written = swprintf(path, sizeof(path) / sizeof(path[0]),
-                           L"\\GPU Adapter Memory(luid_0x%08lX_0x%08lX_phys_0)\\Dedicated Usage",
-                           (unsigned long)(uint32_t)g->luid_high, (unsigned long)g->luid_low);
-    if (written <= 0 || (size_t)written >= sizeof(path) / sizeof(path[0])) {
-        g->fn_pdh_collect = g->fn_pdh_get = g->fn_pdh_close = NULL;
-        FreeLibrary(pdh);
-        return;
-    }
-
-    HANDLE q = NULL, c = NULL;
-    if (open_q && add_c && g->fn_pdh_collect && g->fn_pdh_get && g->fn_pdh_close &&
-        open_q(NULL, 0, &q) == 0 && add_c(q, path, 0, &c) == 0) {
-        g->pdh_dll = pdh;
-        g->pdh_query = q;
-        g->pdh_vram_counter = c;
-        return;
-    }
-    if (q && g->fn_pdh_close) {
-        ((FnPdhCloseQuery)g->fn_pdh_close)(q);
-    }
-    g->fn_pdh_collect = g->fn_pdh_get = g->fn_pdh_close = NULL;
-    FreeLibrary(pdh);
 }
 
 void gpu_collect_init(GpuCollector *g) {
@@ -227,9 +176,6 @@ void gpu_collect_init(GpuCollector *g) {
         }
     }
 
-    if (g->ded_seg_count == 0) {
-        init_pdh_vram_fallback(g);
-    }
     g->ready = true;
 }
 
@@ -331,16 +277,6 @@ void gpu_collect_sample(GpuCollector *g, uint32_t mask, Metrics *out) {
             if (any_ok) {
                 out->vram_used_mb = bytes_to_mb_clamped(resident);
             }
-        } else if (g->pdh_query && g->pdh_vram_counter && g->fn_pdh_collect && g->fn_pdh_get) {
-            if (((FnPdhCollectQueryData)g->fn_pdh_collect)((HANDLE)g->pdh_query) == 0) {
-                PdhFmtCounterValue val;
-                memset(&val, 0, sizeof(val));
-                if (((FnPdhGetFormattedCounterValue)g->fn_pdh_get)(
-                        (HANDLE)g->pdh_vram_counter, PDH_FMT_LARGE, NULL, &val) == 0 &&
-                    val.large_value >= 0) {
-                    out->vram_used_mb = bytes_to_mb_clamped((uint64_t)val.large_value);
-                }
-            }
         }
     }
 }
@@ -350,14 +286,6 @@ void gpu_collect_shutdown(GpuCollector *g) {
         KmtCloseAdapter ca = { g->h_adapter };
         ((FnCloseAdapter)g->fn_close_adapter)(&ca);
         g->h_adapter = 0;
-    }
-    if (g->pdh_query && g->fn_pdh_close) {
-        ((FnPdhCloseQuery)g->fn_pdh_close)((HANDLE)g->pdh_query);
-        g->pdh_query = NULL;
-    }
-    if (g->pdh_dll) {
-        FreeLibrary((HMODULE)g->pdh_dll);
-        g->pdh_dll = NULL;
     }
     g->ready = false;
 }

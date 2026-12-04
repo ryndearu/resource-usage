@@ -47,35 +47,62 @@ static void wbuf_temp(WBuf *b, int16_t temp_c) {
 }
 
 static void wbuf_rate(WBuf *b, uint64_t bps) {
-    if (bps < 1024u) {
-        wbuf_u64(b, bps);
-        wbuf_ch(b, L'B');
-        return;
+    // Fixed 5 monospace chars (D.DDu or DD.Du) prevents network spikes from shifting the line.
+    static const uint64_t k_unit[3] = {
+        1024ull,
+        1024ull * 1024ull,
+        1024ull * 1024ull * 1024ull,
+    };
+    static const wchar_t k_suffix[3] = { L'K', L'M', L'G' };
+
+    size_t u = 0;
+    if (bps >= 100ull * k_unit[1]) {
+        u = 2;
+    } else if (bps >= 100ull * k_unit[0]) {
+        u = 1;
     }
-    if (bps < 1024u * 1024u) {
-        wbuf_u64(b, bps / 1024u);
-        wbuf_ch(b, L'K');
-        return;
-    }
-    if (bps < 1024ull * 1024ull * 1024ull) {
-        uint64_t tenths = (bps * 10u) / (1024u * 1024u);
-        if (tenths < 100u) {
-            wbuf_u64(b, tenths / 10u);
-            wbuf_ch(b, L'.');
-            wbuf_u64(b, tenths % 10u);
-        } else {
-            wbuf_u64(b, tenths / 10u);
+
+    uint64_t div = k_unit[u];
+    uint64_t whole = bps / div;
+    uint64_t rem = bps % div;
+
+    if (whole < 10ull) {
+        uint64_t hundredths = (rem * 100ull + div / 2ull) / div;
+        if (hundredths >= 100ull) {
+            whole += 1ull;
+            hundredths = 0ull;
+            if (whole == 10ull) {
+                wbuf_str(b, L"10.0");
+                wbuf_ch(b, k_suffix[u]);
+                return;
+            }
         }
-        wbuf_ch(b, L'M');
+        wbuf_u64(b, whole);
+        wbuf_ch(b, L'.');
+        wbuf_ch(b, (wchar_t)(L'0' + (hundredths / 10ull)));
+        wbuf_ch(b, (wchar_t)(L'0' + (hundredths % 10ull)));
+        wbuf_ch(b, k_suffix[u]);
         return;
     }
-    uint64_t gib = 1024ull * 1024ull * 1024ull;
-    uint64_t whole = bps / gib;
-    uint64_t rem_tenths = ((bps % gib) * 10u) / gib;
+
+    uint64_t tenths = (rem * 10ull + div / 2ull) / div;
+    if (tenths >= 10ull) {
+        whole += 1ull;
+        tenths = 0ull;
+    }
+    if (whole >= 100ull) {
+        if (u < 2) {
+            wbuf_str(b, L"0.10");
+            wbuf_ch(b, k_suffix[u + 1]);
+            return;
+        }
+        whole = 99ull;
+        tenths = 9ull;
+    }
     wbuf_u64(b, whole);
     wbuf_ch(b, L'.');
-    wbuf_u64(b, rem_tenths);
-    wbuf_ch(b, L'G');
+    wbuf_u64(b, tenths);
+    wbuf_ch(b, k_suffix[u]);
 }
 
 static void wbuf_sep(WBuf *b, bool *any) {

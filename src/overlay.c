@@ -150,13 +150,9 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
 
     case WM_TRAYICON:
-        if (st) {
-            if (lp == WM_RBUTTONUP) {
-                tray_show_menu(&st->tray, st->visible, st->metric_mask,
-                               st->opacity, st->align_h, st->align_v);
-            } else if (lp == WM_LBUTTONUP) {
-                toggle_visibility(st);
-            }
+        if (st && lp == WM_RBUTTONUP) {
+            tray_show_menu(&st->tray, st->visible, st->metric_mask,
+                           st->opacity, st->align_h, st->align_v);
         }
         return 0;
 
@@ -181,12 +177,6 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             render_line(st, st->last_line, st->last_len, true);
-        }
-        return 0;
-
-    case WM_ENDSESSION:
-        if (wp) {
-            DestroyWindow(hwnd);
         }
         return 0;
 
