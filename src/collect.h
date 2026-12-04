@@ -23,17 +23,11 @@ typedef struct {
 } SysCollector;
 
 typedef struct {
-    void      *dll;
-    void      *pci_mutex;
-    GenericFn  fn_init;
-    GenericFn  fn_deinit;
-    GenericFn  fn_status;
-    GenericFn  fn_write_pci;
-    GenericFn  fn_read_pci;
-    GenericFn  fn_rdmsr;
-    CpuVendor  vendor;
-    uint8_t    intel_tj_max;
-    bool       active;
+    void     *dev;
+    void     *pci_mutex;
+    CpuVendor vendor;
+    uint8_t   intel_tj_max;
+    bool      active;
 } CpuTempCollector;
 
 typedef struct {

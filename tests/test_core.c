@@ -84,7 +84,7 @@ static void test_format_overlay_line(void) {
                 .battery_pct = 84, .ac_plugged = true,
                 .net_down_bps = 124 * 1024, .net_up_bps = 18 * 1024,
             },
-            .want = L"CPU 12% 54\x00B0 | RAM 6.4/15.3G | GPU 8% 49\x00B0 | VRAM 1.2/2.0G | BAT 84%+ | \x2193" L"124K \x2191" L"18K",
+            .want = L" | CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | \x2193" L"124K \x2191" L"18K | BAT 84%+ | ",
         },
         {
             .m = {
@@ -95,7 +95,7 @@ static void test_format_overlay_line(void) {
                 .battery_pct = -1, .ac_plugged = false,
                 .net_down_bps = 0, .net_up_bps = 0,
             },
-            .want = L"CPU 12% --\x00B0 | RAM 6.4/15.3G | GPU --% --\x00B0 | VRAM -- | \x2193" L"0B \x2191" L"0B",
+            .want = L" | CPU 12% --\x00B0 | GPU --% --\x00B0 | RAM 6.4/15.3G | VRAM -- | \x2193" L"0B \x2191" L"0B | ",
         },
     };
     for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
@@ -115,9 +115,14 @@ static void test_composite_outlined_text(void) {
     composite_outlined_text(pixels, scratch, 5, 5, 5);
 
     CHECK(pixels[2 * 5 + 2] == 0xFFFFFFFFu);
-    uint32_t nb = pixels[2 * 5 + 1];
-    CHECK((nb & 0x00FFFFFFu) == 0u);
-    CHECK((nb >> 24) == 219u);
+    // Orthogonal neighbor gets subtle outline; bottom-right gets drop shadow; top-left diagonal stays clear.
+    uint32_t ortho = pixels[2 * 5 + 1];
+    CHECK((ortho & 0x00FFFFFFu) == 0u);
+    CHECK((ortho >> 24) == 144u);
+    uint32_t drop = pixels[3 * 5 + 3];
+    CHECK((drop & 0x00FFFFFFu) == 0u);
+    CHECK((drop >> 24) == 199u);
+    CHECK(pixels[1 * 5 + 1] == 0u);
     CHECK(pixels[0] == 0u);
     CHECK(pixels[4 * 5 + 4] == 0u);
 

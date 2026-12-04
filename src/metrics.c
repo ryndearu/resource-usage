@@ -129,16 +129,10 @@ size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
     }
     WBuf b = { out, cap, 0 };
 
-    wbuf_str(&b, L"CPU ");
+    wbuf_str(&b, L" | CPU ");
     wbuf_u64(&b, m->cpu_pct);
     wbuf_str(&b, L"% ");
     wbuf_temp(&b, m->cpu_temp_c);
-
-    wbuf_str(&b, L" | RAM ");
-    wbuf_gb(&b, m->ram_used_mb);
-    wbuf_ch(&b, L'/');
-    wbuf_gb(&b, m->ram_total_mb);
-    wbuf_ch(&b, L'G');
 
     wbuf_str(&b, L" | GPU ");
     if (m->gpu_pct >= 0) {
@@ -150,6 +144,12 @@ size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
     wbuf_ch(&b, L' ');
     wbuf_temp(&b, m->gpu_temp_c);
 
+    wbuf_str(&b, L" | RAM ");
+    wbuf_gb(&b, m->ram_used_mb);
+    wbuf_ch(&b, L'/');
+    wbuf_gb(&b, m->ram_total_mb);
+    wbuf_ch(&b, L'G');
+
     wbuf_str(&b, L" | VRAM ");
     if (m->vram_used_mb >= 0 && m->vram_total_mb > 0) {
         wbuf_gb(&b, (uint32_t)m->vram_used_mb);
@@ -159,6 +159,13 @@ size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
     } else {
         wbuf_str(&b, L"--");
     }
+
+    wbuf_str(&b, L" | ");
+    wbuf_ch(&b, 0x2193);
+    wbuf_rate(&b, m->net_down_bps);
+    wbuf_ch(&b, L' ');
+    wbuf_ch(&b, 0x2191);
+    wbuf_rate(&b, m->net_up_bps);
 
     if (m->battery_pct >= 0) {
         wbuf_str(&b, L" | BAT ");
@@ -170,12 +177,6 @@ size_t format_overlay_line(const Metrics *m, wchar_t *out, size_t cap) {
     }
 
     wbuf_str(&b, L" | ");
-    wbuf_ch(&b, 0x2193);
-    wbuf_rate(&b, m->net_down_bps);
-    wbuf_ch(&b, L' ');
-    wbuf_ch(&b, 0x2191);
-    wbuf_rate(&b, m->net_up_bps);
-
     b.buf[b.len] = L'\0';
     return b.len;
 }

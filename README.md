@@ -3,17 +3,17 @@
 Minimal, always-on-top, click-through single-line resource usage overlay pinned to the top-right of the primary monitor on low-spec Windows 10/11 (x64). Written in pure C11 directly against Win32 with zero third-party dependencies.
 
 ```text
-CPU 20% 54° | RAM 7.3/9.8G | GPU 45% 70° | VRAM 1.2/2.0G | BAT 59%+ | ↓10K ↑536B
+ | CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G | ↓10K ↑536B | BAT 59%+ | 
 ```
 
 ## Highlights
 
 - **Tiny footprint:** ~74 KB standalone `.exe`, ~2 MB private RAM, `2000 ms` event-driven `WM_TIMER` loop (`0%` CPU when hidden).
-- **Unobtrusive UI:** Transparent background with antialiased white `Consolas` + 1px dark outline (readable on light and dark windows), `WS_EX_TRANSPARENT` click-through (never blocks maximized Close buttons), hidden from Taskbar and `Alt+Tab`.
+- **Unobtrusive UI:** Transparent background with `8pt Segoe UI Semibold` (ClearType-to-luma) + subtle outline/shadow (readable on light and dark windows), `WS_EX_TRANSPARENT` click-through (never blocks maximized Close buttons), hidden from Taskbar and `Alt+Tab`.
 - **System Tray controls:** Left-click tray icon to Hide/Show (pauses timer); right-click for `Hide/Show Overlay` and `Exit`. Single-instance mutex prevents duplicates.
 - **Metrics:**
   - **CPU %, RAM GB, Battery %:** `GetSystemTimes`, `GlobalMemoryStatusEx`, `GetSystemPowerStatus` (`BAT` omitted on desktops).
-  - **CPU Temp:** `WinRing0x64.dll` / `WinRing0x64.sys` (AMD SMN `0x00059800` with `Global\Access_PCI` lock, Intel MSR `0x19C`/`0x1A2`); gracefully renders `--°` if unavailable or non-elevated.
+  - **CPU Temp:** Direct `DeviceIoControl` to `\\.\WinRing0_1_2_0` (auto-starts `WinRing0x64.sys` when run elevated; AMD SMN `0x00059800` with `Global\Access_PCI` lock, Intel MSR `0x19C`/`0x1A2`); gracefully renders `--°` if unavailable.
   - **GPU %, GPU Temp, VRAM GB:** One-shot `DXGI` adapter discovery + `D3DKMTQueryStatistics` (hardware nodes & dedicated segments, PDH fallback) + `D3DKMTQueryAdapterInfo` (`KMTQAITYPE_ADAPTERPERFDATA`).
   - **Network ↓/↑:** 64-bit `GetIfTable2` filtered to active physical non-filter NICs.
 
@@ -33,7 +33,7 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
 ## Usage
 
 - **Standard run:** `.\build\resource-usage.exe` (CPU Temp displays `--°` without elevation).
-- **Live CPU Temp:** Run `.\build\resource-usage.exe` as Administrator (or via Task Scheduler with highest privileges). `WinRing0x64.dll` / `WinRing0x64.sys` are resolved in order:
+- **Live CPU Temp:** Run `.\build\resource-usage.exe` as Administrator once (or via Task Scheduler with highest privileges) to start the `WinRing0_1_2_0` driver; once running, standard runs read it directly too. `WinRing0x64.sys` is resolved in order:
   1. `%WINRING0_DIR%`
   2. Executable directory
   3. `%USERPROFILE%\apps\ryzenadj-win64`

@@ -81,11 +81,12 @@ static bool rebuild_surface(OverlayState *st, UINT dpi, int min_w) {
     release_surface(st);
     st->dpi = dpi;
 
-    int font_h = -MulDiv(9, (int)dpi, 72); // 9pt Consolas scales cleanly across 100%-200% DPI.
+    // Native Segoe UI Semibold (8pt) with ClearType-to-luma avoids faux-bold smearing.
+    int font_h = -MulDiv(8, (int)dpi, 72);
     st->font = CreateFontW(
-        font_h, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        font_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+        CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Semibold");
     if (!st->font) {
         return false;
     }

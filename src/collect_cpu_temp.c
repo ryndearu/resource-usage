@@ -2,6 +2,7 @@
 #include "collect.h"
 #include <string.h>
 #include <windows.h>
+#include <winioctl.h>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -9,12 +10,21 @@
 #include <cpuid.h>
 #endif
 
-typedef BOOL  (WINAPI *FnInitOls)(void);
-typedef void  (WINAPI *FnDeinitOls)(void);
-typedef DWORD (WINAPI *FnGetDllStatus)(void);
-typedef BOOL  (WINAPI *FnWritePciEx)(DWORD pci_addr, DWORD reg_addr, DWORD value);
-typedef BOOL  (WINAPI *FnReadPciEx)(DWORD pci_addr, DWORD reg_addr, PDWORD value);
-typedef BOOL  (WINAPI *FnRdmsr)(DWORD index, PDWORD eax, PDWORD edx);
+#define OLS_TYPE 40000u
+#define IOCTL_OLS_READ_MSR         CTL_CODE(OLS_TYPE, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_OLS_READ_PCI_CONFIG  CTL_CODE(OLS_TYPE, 0x851, METHOD_BUFFERED, FILE_READ_ACCESS)
+#define IOCTL_OLS_WRITE_PCI_CONFIG CTL_CODE(OLS_TYPE, 0x852, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+
+typedef struct {
+    ULONG pci_addr;
+    ULONG pci_offset;
+} OlsReadPciIn;
+
+typedef struct {
+    ULONG pci_addr;
+    ULONG pci_offset;
+    DWORD value;
+} OlsWritePciIn;
 
 static CpuVendor detect_cpu_vendor(void) {
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
@@ -58,6 +68,35 @@ static bool file_exists(const wchar_t *path) {
     return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
+static bool resolve_sys_path(wchar_t *out, size_t cap) {
+    wchar_t dir[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"WINRING0_DIR", dir, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && join_path(out, cap, dir, L"WinRing0x64.sys") && file_exists(out)) {
+        return true;
+    }
+
+    n = GetModuleFileNameW(NULL, dir, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        for (DWORD i = n; i > 0; --i) {
+            if (dir[i - 1] == L'\\' || dir[i - 1] == L'/') {
+                dir[i - 1] = L'\0';
+                break;
+            }
+        }
+        if (join_path(out, cap, dir, L"WinRing0x64.sys") && file_exists(out)) {
+            return true;
+        }
+    }
+
+    wchar_t profile[MAX_PATH];
+    n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && join_path(dir, MAX_PATH, profile, L"apps\\ryzenadj-win64") &&
+        join_path(out, cap, dir, L"WinRing0x64.sys") && file_exists(out)) {
+        return true;
+    }
+    return false;
+}
+
 static bool ensure_winring_service(const wchar_t *sys_path) {
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     if (!scm) {
@@ -91,56 +130,31 @@ static bool ensure_winring_service(const wchar_t *sys_path) {
     return ok;
 }
 
-static bool try_dir(CpuTempCollector *t, const wchar_t *dir) {
-    wchar_t dll_path[MAX_PATH];
-    wchar_t sys_path[MAX_PATH];
-    if (!join_path(dll_path, MAX_PATH, dir, L"WinRing0x64.dll") || !file_exists(dll_path)) {
-        return false;
-    }
-    if (!join_path(sys_path, MAX_PATH, dir, L"WinRing0x64.sys")) {
-        return false;
-    }
+static HANDLE open_winring_device(void) {
+    return CreateFileW(L"\\\\.\\WinRing0_1_2_0", GENERIC_READ | GENERIC_WRITE,
+                       0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+}
 
-    HMODULE h = LoadLibraryW(dll_path);
-    if (!h) {
-        return false;
-    }
+static bool ols_read_pci(HANDLE dev, ULONG addr, ULONG off, DWORD *out) {
+    OlsReadPciIn in = { addr, off };
+    DWORD ret = 0;
+    return DeviceIoControl(dev, IOCTL_OLS_READ_PCI_CONFIG, &in, sizeof(in),
+                           out, sizeof(*out), &ret, NULL) != FALSE &&
+           ret == sizeof(*out);
+}
 
-    t->fn_init      = (GenericFn)GetProcAddress(h, "InitializeOls");
-    t->fn_deinit    = (GenericFn)GetProcAddress(h, "DeinitializeOls");
-    t->fn_status    = (GenericFn)GetProcAddress(h, "GetDllStatus");
-    t->fn_write_pci = (GenericFn)GetProcAddress(h, "WritePciConfigDwordEx");
-    t->fn_read_pci  = (GenericFn)GetProcAddress(h, "ReadPciConfigDwordEx");
-    t->fn_rdmsr     = (GenericFn)GetProcAddress(h, "Rdmsr");
+static bool ols_write_pci(HANDLE dev, ULONG addr, ULONG off, DWORD val) {
+    OlsWritePciIn in = { addr, off, val };
+    DWORD ret = 0;
+    return DeviceIoControl(dev, IOCTL_OLS_WRITE_PCI_CONFIG, &in, sizeof(in),
+                           NULL, 0, &ret, NULL) != FALSE;
+}
 
-    if (!t->fn_init || !t->fn_deinit || !t->fn_status || !t->fn_write_pci || !t->fn_read_pci) {
-        FreeLibrary(h);
-        t->fn_init = t->fn_deinit = t->fn_status = t->fn_write_pci = t->fn_read_pci = t->fn_rdmsr = NULL;
-        return false;
-    }
-
-    FnInitOls fn_init = (FnInitOls)t->fn_init;
-    FnDeinitOls fn_deinit = (FnDeinitOls)t->fn_deinit;
-    FnGetDllStatus fn_status = (FnGetDllStatus)t->fn_status;
-
-    // Classic WinRing0x64.dll checks next to the host .exe for WinRing0x64.sys;
-    // start the service directly from sys_path first so no duplicate .sys copy is needed.
-    bool ok = (fn_init() && fn_status() == 0);
-    if (!ok && file_exists(sys_path) && ensure_winring_service(sys_path)) {
-        fn_deinit();
-        ok = (fn_init() && fn_status() == 0);
-    }
-
-    if (!ok) {
-        fn_deinit();
-        FreeLibrary(h);
-        t->fn_init = t->fn_deinit = t->fn_status = t->fn_write_pci = t->fn_read_pci = t->fn_rdmsr = NULL;
-        return false;
-    }
-
-    t->dll = h;
-    t->active = true;
-    return true;
+static bool ols_read_msr(HANDLE dev, ULONG index, uint64_t *out) {
+    DWORD ret = 0;
+    return DeviceIoControl(dev, IOCTL_OLS_READ_MSR, &index, sizeof(index),
+                           out, sizeof(*out), &ret, NULL) != FALSE &&
+           ret == sizeof(*out);
 }
 
 void cpu_temp_init(CpuTempCollector *t) {
@@ -150,47 +164,32 @@ void cpu_temp_init(CpuTempCollector *t) {
         return;
     }
 
-    wchar_t dir[MAX_PATH];
-    bool loaded = false;
-    DWORD n = GetEnvironmentVariableW(L"WINRING0_DIR", dir, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        loaded = try_dir(t, dir);
-    }
-
-    if (!loaded) {
-        n = GetModuleFileNameW(NULL, dir, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) {
-            for (DWORD i = n; i > 0; --i) {
-                if (dir[i - 1] == L'\\' || dir[i - 1] == L'/') {
-                    dir[i - 1] = L'\0';
-                    break;
-                }
-            }
-            loaded = try_dir(t, dir);
+    // Talk directly to \\.\WinRing0_1_2_0 instead of WinRing0x64.dll, which requires
+    // WinRing0x64.sys next to the host .exe even when the driver service is already running.
+    HANDLE dev = open_winring_device();
+    if (dev == INVALID_HANDLE_VALUE) {
+        wchar_t sys_path[MAX_PATH];
+        if (resolve_sys_path(sys_path, MAX_PATH) && ensure_winring_service(sys_path)) {
+            dev = open_winring_device();
         }
     }
-
-    if (!loaded) {
-        wchar_t profile[MAX_PATH];
-        n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
-        if (n > 0 && n < MAX_PATH && join_path(dir, MAX_PATH, profile, L"apps\\ryzenadj-win64")) {
-            loaded = try_dir(t, dir);
-        }
-    }
-    if (!loaded) {
+    if (dev == INVALID_HANDLE_VALUE) {
         return;
     }
+
+    t->dev = dev;
+    t->active = true;
 
     // Shared with ryzenadj / HWiNFO to serialize PCI SMN index/data (0x60/0x64) pairs.
     t->pci_mutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
     if (!t->pci_mutex) {
         t->pci_mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_PCI");
     }
-    if (t->vendor == CPU_VENDOR_INTEL && t->fn_rdmsr) {
-        FnRdmsr fn_rdmsr = (FnRdmsr)t->fn_rdmsr;
-        DWORD eax = 0, edx = 0;
-        if (fn_rdmsr(0x1A2u, &eax, &edx)) {
-            uint8_t tj = (uint8_t)((eax >> 16) & 0xFFu);
+
+    if (t->vendor == CPU_VENDOR_INTEL) {
+        uint64_t msr = 0;
+        if (ols_read_msr(dev, 0x1A2u, &msr)) {
+            uint8_t tj = (uint8_t)((msr >> 16) & 0xFFu);
             if (tj >= 60 && tj <= 125) {
                 t->intel_tj_max = tj;
             }
@@ -199,9 +198,10 @@ void cpu_temp_init(CpuTempCollector *t) {
 }
 
 int16_t cpu_temp_read(CpuTempCollector *t) {
-    if (!t->active) {
+    if (!t->active || !t->dev) {
         return -1;
     }
+    HANDLE dev = (HANDLE)t->dev;
     switch (t->vendor) {
     case CPU_VENDOR_AMD: {
         bool locked = false;
@@ -213,23 +213,18 @@ int16_t cpu_temp_read(CpuTempCollector *t) {
                 return -1;
             }
         }
-        FnWritePciEx fn_write = (FnWritePciEx)t->fn_write_pci;
-        FnReadPciEx fn_read = (FnReadPciEx)t->fn_read_pci;
         DWORD raw = 0;
-        BOOL ok = fn_write(0u, 0x60u, 0x00059800u) && fn_read(0u, 0x64u, &raw);
+        bool ok = ols_write_pci(dev, 0u, 0x60u, 0x00059800u) &&
+                  ols_read_pci(dev, 0u, 0x64u, &raw);
         if (locked) {
             ReleaseMutex((HANDLE)t->pci_mutex);
         }
         return ok ? decode_amd_smn_temp(raw) : -1;
     }
     case CPU_VENDOR_INTEL: {
-        if (!t->fn_rdmsr) {
-            return -1;
-        }
-        FnRdmsr fn_rdmsr = (FnRdmsr)t->fn_rdmsr;
-        DWORD eax = 0, edx = 0;
-        if (fn_rdmsr(0x19Cu, &eax, &edx) && (eax & 0x80000000u)) {
-            uint8_t delta = (uint8_t)((eax >> 16) & 0x7Fu);
+        uint64_t msr = 0;
+        if (ols_read_msr(dev, 0x19Cu, &msr) && (msr & 0x80000000ull)) {
+            uint8_t delta = (uint8_t)((msr >> 16) & 0x7Fu);
             int16_t c = (int16_t)t->intel_tj_max - (int16_t)delta;
             return (c >= 1 && c <= 130) ? c : -1;
         }
@@ -242,17 +237,13 @@ int16_t cpu_temp_read(CpuTempCollector *t) {
 }
 
 void cpu_temp_shutdown(CpuTempCollector *t) {
-    if (t->active && t->fn_deinit) {
-        ((FnDeinitOls)t->fn_deinit)();
-    }
     if (t->pci_mutex) {
         CloseHandle((HANDLE)t->pci_mutex);
         t->pci_mutex = NULL;
     }
-    if (t->dll) {
-        FreeLibrary((HMODULE)t->dll);
-        t->dll = NULL;
+    if (t->dev) {
+        CloseHandle((HANDLE)t->dev);
+        t->dev = NULL;
     }
-    t->fn_init = t->fn_deinit = t->fn_status = t->fn_write_pci = t->fn_read_pci = t->fn_rdmsr = NULL;
     t->active = false;
 }
