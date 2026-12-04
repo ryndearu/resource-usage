@@ -1,5 +1,6 @@
 param(
-    [switch]$Test
+    [switch]$Test,
+    [switch]$Sanitize
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,22 +15,34 @@ if (-not $zig) {
     throw "zig not found in PATH."
 }
 
-New-Item -ItemType Directory -Force -Path build | Out-Null
-
 $common = @(
     'cc', '-target', 'x86_64-windows-gnu', '-std=c11',
     '-DUNICODE', '-D_UNICODE',
     '-Wall', '-Wextra', '-Wpedantic'
 )
 
+if ($Sanitize) {
+    New-Item -ItemType Directory -Force -Path build-san | Out-Null
+    $sanArgs = $common + @(
+        '-O1', '-g', '-UNDEBUG',
+        '-fsanitize=undefined', '-fno-sanitize-recover=all',
+        '-Isrc',
+        'tests/test_core.c', 'src/metrics.c', 'src/text_alpha.c',
+        '-o', 'build-san/test_core.exe'
+    )
+    & $zig.Source @sanArgs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & .\build-san\test_core.exe
+    exit $LASTEXITCODE
+}
+
+New-Item -ItemType Directory -Force -Path build | Out-Null
+
 if ($Test) {
     $testArgs = $common + @(
         '-O1', '-UNDEBUG', '-Isrc',
-        'tests/test_core.c', 'src/metrics.c', 'src/overlay.c',
-        'src/collect.c', 'src/collect_sys.c', 'src/collect_cpu_temp.c',
-        'src/collect_net.c', 'src/collect_gpu.c', 'src/tray.c',
-        '-o', 'build/test_core.exe',
-        '-luser32', '-lgdi32', '-lshell32', '-liphlpapi', '-ladvapi32'
+        'tests/test_core.c', 'src/metrics.c', 'src/text_alpha.c',
+        '-o', 'build/test_core.exe'
     )
     & $zig.Source @testArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -42,7 +55,7 @@ $releaseArgs = $common + @(
     '-ffunction-sections', '-fdata-sections',
     '-municode',
     '-Isrc',
-    'src/main.c', 'src/metrics.c', 'src/overlay.c', 'src/tray.c',
+    'src/main.c', 'src/metrics.c', 'src/text_alpha.c', 'src/overlay.c', 'src/tray.c',
     'src/collect.c', 'src/collect_sys.c', 'src/collect_cpu_temp.c',
     'src/collect_net.c', 'src/collect_gpu.c',
     '-o', 'build/resource-usage.exe',

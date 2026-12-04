@@ -1,13 +1,18 @@
 #include "overlay.h"
 #include "collect.h"
 #include "metrics.h"
+#include "text_alpha.h"
 #include "tray.h"
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define OVERLAY_TIMER_ID 1u
 #define LINE_BUF_CAP     160
 #define TEXT_PAD         3
+#define MAX_SURFACE_W    8192
+#define MAX_SURFACE_H    512
 
 typedef UINT (WINAPI *FnGetDpiForWindow)(HWND);
 
@@ -24,64 +29,16 @@ typedef struct {
     int       dib_h;
     UINT      dpi;
     bool      visible;
+    size_t    last_len;
     wchar_t   last_line[LINE_BUF_CAP];
     Collector collector;
     Tray      tray;
 } OverlayState;
 
-void composite_outlined_text(uint32_t *pixels, uint8_t *scratch,
-                             int stride, int active_w, int h) {
-    if (!pixels || !scratch || stride <= 0 || active_w <= 0 || h <= 0) {
-        return;
-    }
-    if (active_w > stride) {
-        active_w = stride;
-    }
-
-    for (int y = 0; y < h; ++y) {
-        const uint32_t *src = pixels + y * stride;
-        uint8_t *dst = scratch + y * active_w;
-        for (int x = 0; x < active_w; ++x) {
-            dst[x] = (uint8_t)(src[x] & 0xFFu);
-        }
-    }
-
-    for (int y = 0; y < h; ++y) {
-        int y0 = (y > 0) ? (y - 1) : 0;
-        int y1 = (y + 1 < h) ? (y + 1) : (h - 1);
-        uint32_t *row = pixels + y * stride;
-        for (int x = 0; x < active_w; ++x) {
-            uint32_t fg = scratch[y * active_w + x];
-            if (fg == 255u) {
-                row[x] = 0xFFFFFFFFu;
-                continue;
-            }
-            int x0 = (x > 0) ? (x - 1) : 0;
-            int x1 = (x + 1 < active_w) ? (x + 1) : (active_w - 1);
-            uint32_t max_nb = fg;
-            for (int ny = y0; ny <= y1; ++ny) {
-                const uint8_t *nrow = scratch + ny * active_w;
-                for (int nx = x0; nx <= x1; ++nx) {
-                    if (nrow[nx] > max_nb) {
-                        max_nb = nrow[nx];
-                    }
-                }
-            }
-            if (max_nb == 0u) {
-                row[x] = 0u;
-                continue;
-            }
-            uint32_t outline_a = (max_nb * 220u) >> 8;
-            uint32_t out_a = fg + ((outline_a * (255u - fg) + 127u) / 255u);
-            row[x] = (out_a << 24) | (fg << 16) | (fg << 8) | fg;
-        }
-    }
-}
-
 static UINT query_window_dpi(HWND hwnd) {
     HMODULE u32 = GetModuleHandleW(L"user32.dll");
     if (u32) {
-        FnGetDpiForWindow fn = (FnGetDpiForWindow)(void *)GetProcAddress(u32, "GetDpiForWindow");
+        FnGetDpiForWindow fn = (FnGetDpiForWindow)(GenericFn)GetProcAddress(u32, "GetDpiForWindow");
         if (fn) {
             UINT d = fn(hwnd);
             if (d >= 72u && d <= 480u) {
@@ -134,20 +91,37 @@ static bool rebuild_surface(OverlayState *st, UINT dpi, int min_w) {
     }
 
     HDC screen = GetDC(NULL);
+    if (!screen) {
+        release_surface(st);
+        return false;
+    }
     st->mem_dc = CreateCompatibleDC(screen);
     if (!st->mem_dc) {
         ReleaseDC(NULL, screen);
+        release_surface(st);
         return false;
     }
     st->old_font = (HFONT)SelectObject(st->mem_dc, st->font);
 
     TEXTMETRICW tm;
-    GetTextMetricsW(st->mem_dc, &tm);
+    memset(&tm, 0, sizeof(tm));
+    if (!GetTextMetricsW(st->mem_dc, &tm) || tm.tmHeight <= 0) {
+        ReleaseDC(NULL, screen);
+        release_surface(st);
+        return false;
+    }
+
     int w = MulDiv(680, (int)dpi, 96);
     if (min_w > w) {
         w = min_w;
     }
     int h = tm.tmHeight + TEXT_PAD * 2;
+    if (w <= 0 || h <= 0 || w > MAX_SURFACE_W || h > MAX_SURFACE_H ||
+        (size_t)w > SIZE_MAX / (size_t)h / sizeof(uint32_t)) {
+        ReleaseDC(NULL, screen);
+        release_surface(st);
+        return false;
+    }
 
     BITMAPINFO bmi;
     memset(&bmi, 0, sizeof(bmi));
@@ -185,23 +159,37 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
     if (!st->visible || !st->mem_dc || !st->pixels) {
         return;
     }
-    if (!force && wcscmp(text, st->last_line) == 0) {
+    size_t clamped = (len < LINE_BUF_CAP - 1) ? len : (LINE_BUF_CAP - 1);
+    if (!force && clamped == st->last_len &&
+        memcmp(text, st->last_line, clamped * sizeof(wchar_t)) == 0) {
         return;
     }
-    wcsncpy(st->last_line, text, LINE_BUF_CAP - 1);
-    st->last_line[LINE_BUF_CAP - 1] = L'\0';
+    if (text != st->last_line) {
+        memcpy(st->last_line, text, clamped * sizeof(wchar_t));
+        st->last_line[clamped] = L'\0';
+        st->last_len = clamped;
+    }
 
     SIZE ext = { 0, 0 };
-    GetTextExtentPoint32W(st->mem_dc, text, (int)len, &ext);
+    if (!GetTextExtentPoint32W(st->mem_dc, st->last_line, (int)st->last_len, &ext) || ext.cx <= 0) {
+        return;
+    }
     int active_w = ext.cx + TEXT_PAD * 2;
+    if (active_w > MAX_SURFACE_W) {
+        active_w = MAX_SURFACE_W;
+    }
     if (active_w > st->dib_w) {
-        if (!rebuild_surface(st, st->dpi, active_w + 32)) {
+        int grow_w = (active_w <= MAX_SURFACE_W - 32) ? (active_w + 32) : MAX_SURFACE_W;
+        if (!rebuild_surface(st, st->dpi, grow_w)) {
             return;
         }
     }
 
-    memset(st->pixels, 0, (size_t)st->dib_w * (size_t)st->dib_h * sizeof(uint32_t));
-    TextOutW(st->mem_dc, TEXT_PAD, TEXT_PAD, text, (int)len);
+    size_t pixel_bytes = (size_t)st->dib_w * (size_t)st->dib_h * sizeof(uint32_t);
+    memset(st->pixels, 0, pixel_bytes);
+    if (!TextOutW(st->mem_dc, TEXT_PAD, TEXT_PAD, st->last_line, (int)st->last_len)) {
+        return;
+    }
     composite_outlined_text(st->pixels, st->scratch, st->dib_w, active_w, st->dib_h);
 
     POINT zero = { 0, 0 };
@@ -220,6 +208,9 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
 
     HDC screen = GetDC(NULL);
+    if (!screen) {
+        return;
+    }
     UpdateLayeredWindow(st->hwnd, screen, &pt_dst, &win_sz,
                         st->mem_dc, &zero, 0, &bf, ULW_ALPHA);
     ReleaseDC(NULL, screen);
@@ -239,7 +230,7 @@ static void toggle_visibility(OverlayState *st) {
         ShowWindow(st->hwnd, SW_SHOWNA);
         SetWindowPos(st->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        SetTimer(st->hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL);
+        (void)SetTimer(st->hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL);
         tick_update(st, true);
     } else {
         KillTimer(st->hwnd, OVERLAY_TIMER_ID);
@@ -286,7 +277,7 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (st) {
             UINT dpi = HIWORD(wp);
             if (dpi >= 72u && dpi <= 480u && rebuild_surface(st, dpi, 0)) {
-                render_line(st, st->last_line, wcslen(st->last_line), true);
+                render_line(st, st->last_line, st->last_len, true);
             }
         }
         return 0;
@@ -295,7 +286,7 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (st && st->visible) {
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            render_line(st, st->last_line, wcslen(st->last_line), true);
+            render_line(st, st->last_line, st->last_len, true);
         }
         return 0;
 
@@ -324,7 +315,9 @@ HWND overlay_create(HINSTANCE inst) {
     wc.lpfnWndProc = overlay_wndproc;
     wc.hInstance = inst;
     wc.lpszClassName = k_class;
-    RegisterClassExW(&wc);
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        return NULL;
+    }
 
     DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -358,6 +351,9 @@ HWND overlay_create(HINSTANCE inst) {
 
     // Prime baseline deltas immediately; first timer tick supplies live rate deltas.
     tick_update(st, true);
-    SetTimer(hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL);
+    if (!SetTimer(hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL)) {
+        DestroyWindow(hwnd);
+        return NULL;
+    }
     return hwnd;
 }

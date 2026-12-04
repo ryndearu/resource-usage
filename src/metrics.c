@@ -69,10 +69,12 @@ static void wbuf_rate(WBuf *b, uint64_t bps) {
         wbuf_ch(b, L'M');
         return;
     }
-    uint64_t tenths = (bps * 10u) / (1024ull * 1024ull * 1024ull);
-    wbuf_u64(b, tenths / 10u);
+    uint64_t gib = 1024ull * 1024ull * 1024ull;
+    uint64_t whole = bps / gib;
+    uint64_t rem_tenths = ((bps % gib) * 10u) / gib;
+    wbuf_u64(b, whole);
     wbuf_ch(b, L'.');
-    wbuf_u64(b, tenths % 10u);
+    wbuf_u64(b, rem_tenths);
     wbuf_ch(b, L'G');
 }
 
@@ -87,6 +89,14 @@ uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
         return 0;
     }
     uint64_t busy = d_total - d_idle;
+    // Scale down before *100 to prevent uint64_t overflow on very large counter spans.
+    while (d_total > UINT64_MAX / 100u) {
+        d_total >>= 8;
+        busy >>= 8;
+    }
+    if (d_total == 0u) {
+        return 100u;
+    }
     uint64_t pct = (busy * 100u + d_total / 2u) / d_total;
     return (pct > 100u) ? 100u : (uint8_t)pct;
 }

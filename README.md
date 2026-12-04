@@ -22,8 +22,9 @@ CPU 20% 54° | RAM 7.3/9.8G | GPU 45% 70° | VRAM 1.2/2.0G | BAT 59%+ | ↓10K �
 Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-windows-gnu`, no Visual Studio install needed):
 
 ```powershell
-# Run unit tests
+# Run unit tests (and UBSan build in build-san\)
 .\build.ps1 -Test
+.\build.ps1 -Sanitize
 
 # Build stripped release binary -> build\resource-usage.exe
 .\build.ps1
@@ -35,12 +36,13 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
 - **Live CPU Temp:** Run `.\build\resource-usage.exe` as Administrator (or via Task Scheduler with highest privileges). `WinRing0x64.dll` / `WinRing0x64.sys` are resolved in order:
   1. `%WINRING0_DIR%`
   2. Executable directory
-  3. Default `ryzenadj-win64` directory
+  3. `%USERPROFILE%\apps\ryzenadj-win64`
 
 ## Layout
 
 - `src/main.c` — `wWinMain`, single-instance mutex, Per-Monitor DPI v2, message loop
 - `src/metrics.{h,c}` — `Metrics` struct, math helpers, zero-alloc UTF-16 formatter
+- `src/text_alpha.{h,c}` — platform-independent premultiplied BGRA outlined-text compositor
 - `src/collect.{h,c}` — collector facade
 - `src/collect_sys.c` — CPU %, RAM, battery
 - `src/collect_cpu_temp.c` — `WinRing0x64` AMD/Intel temperature reader

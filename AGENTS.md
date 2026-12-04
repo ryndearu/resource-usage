@@ -4,6 +4,7 @@
 
 - Build release: `.\build.ps1` (outputs `build\resource-usage.exe` via `zig cc -target x86_64-windows-gnu`)
 - Run unit tests: `.\build.ps1 -Test`
+- Run UBSan tests (separate `build-san/`): `.\build.ps1 -Sanitize`
 
 ## Architecture Notes
 

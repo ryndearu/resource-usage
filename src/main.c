@@ -1,7 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include "overlay.h"
+#include <stdint.h>
 #include <windows.h>
 
+typedef void (*GenericFn)(void);
 typedef BOOL (WINAPI *FnSetProcessDpiAwarenessContext)(HANDLE);
 
 static void enable_dpi_awareness(void) {
@@ -10,7 +12,7 @@ static void enable_dpi_awareness(void) {
         return;
     }
     FnSetProcessDpiAwarenessContext fn =
-        (FnSetProcessDpiAwarenessContext)(void *)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
+        (FnSetProcessDpiAwarenessContext)(GenericFn)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
     if (fn) {
         // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
         fn((HANDLE)(intptr_t)-4);
@@ -37,11 +39,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     }
 
     MSG msg;
-    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+    BOOL ret;
+    while ((ret = GetMessageW(&msg, NULL, 0, 0)) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     CloseHandle(mutex);
-    return (int)msg.wParam;
+    return (ret == -1) ? 1 : (int)msg.wParam;
 }

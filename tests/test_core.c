@@ -1,5 +1,6 @@
 #include "metrics.h"
-#include "overlay.h"
+#include "text_alpha.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,91 +12,125 @@
     } \
 } while (0)
 
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+
 static void test_usage_pct(void) {
-    CHECK(calc_usage_pct(0, 100, 50, 200) == 50);
-    CHECK(calc_usage_pct(100, 200, 200, 300) == 0);
-    CHECK(calc_usage_pct(100, 200, 100, 300) == 100);
-    CHECK(calc_usage_pct(100, 200, 100, 200) == 0);
-    CHECK(calc_usage_pct(100, 500, 50, 400) == 0);
-    CHECK(calc_usage_pct(0, 1000, 875, 2000) == 13);
+    static const struct {
+        uint64_t prev_idle, prev_total, curr_idle, curr_total;
+        uint8_t  want;
+    } cases[] = {
+        { 0, 100, 50, 200, 50 },
+        { 100, 200, 200, 300, 0 },
+        { 100, 200, 100, 300, 100 },
+        { 100, 200, 100, 200, 0 },
+        { 100, 500, 50, 400, 0 },
+        { 0, 1000, 875, 2000, 13 },
+        // Large counter delta exceeding UINT64_MAX / 100 must not overflow.
+        { 0, 0, UINT64_MAX / 4, UINT64_MAX, 75 },
+    };
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
+        uint8_t got = calc_usage_pct(cases[i].prev_idle, cases[i].prev_total,
+                                     cases[i].curr_idle, cases[i].curr_total);
+        CHECK(got == cases[i].want);
+    }
 }
 
 static void test_amd_smn_temp(void) {
-    // 54.0 C = 432 * 0.125 C (range_sel = 0)
-    CHECK(decode_amd_smn_temp(432u << 21) == 54);
-    // 49.0 C with CUR_TEMP_RANGE_SEL = 1 -> raw = (49 + 49) / 0.125 = 784
-    CHECK(decode_amd_smn_temp((784u << 21) | 0x00080000u) == 49);
-    // Out-of-range / uninitialized reads return -1
-    CHECK(decode_amd_smn_temp(0u) == -1);
-    CHECK(decode_amd_smn_temp(0xFFFFFFFFu) == -1);
+    static const struct {
+        uint32_t raw;
+        int16_t  want;
+    } cases[] = {
+        { 432u << 21, 54 },                        // 54.0 C, range_sel = 0
+        { (784u << 21) | 0x00080000u, 49 },        // 49.0 C, range_sel = 1 (-49 C shift)
+        { 0u, -1 },                                // uninitialized / invalid
+        { 0xFFFFFFFFu, -1 },                       // bus read error
+    };
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
+        CHECK(decode_amd_smn_temp(cases[i].raw) == cases[i].want);
+    }
 }
 
 static void test_format_rate(void) {
-    wchar_t buf[32];
-    format_rate_w(0, buf, 32);
-    CHECK(wcscmp(buf, L"0B") == 0);
-    format_rate_w(950, buf, 32);
-    CHECK(wcscmp(buf, L"950B") == 0);
-    format_rate_w(124 * 1024, buf, 32);
-    CHECK(wcscmp(buf, L"124K") == 0);
-    format_rate_w(4 * 1024 * 1024 + 512 * 1024, buf, 32);
-    CHECK(wcscmp(buf, L"4.5M") == 0);
-    format_rate_w(25ull * 1024 * 1024, buf, 32);
-    CHECK(wcscmp(buf, L"25M") == 0);
-    format_rate_w(2ull * 1024 * 1024 * 1024, buf, 32);
-    CHECK(wcscmp(buf, L"2.0G") == 0);
+    static const struct {
+        uint64_t       bps;
+        const wchar_t *want;
+    } cases[] = {
+        { 0, L"0B" },
+        { 950, L"950B" },
+        { 124ull * 1024, L"124K" },
+        { 4ull * 1024 * 1024 + 512ull * 1024, L"4.5M" },
+        { 25ull * 1024 * 1024, L"25M" },
+        { 2ull * 1024 * 1024 * 1024, L"2.0G" },
+        { UINT64_MAX, L"17179869183.9G" },
+    };
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
+        wchar_t buf[32];
+        format_rate_w(cases[i].bps, buf, ARRAY_LEN(buf));
+        CHECK(wcscmp(buf, cases[i].want) == 0);
+    }
 }
 
 static void test_format_overlay_line(void) {
-    Metrics m = {
-        .cpu_pct = 12,
-        .cpu_temp_c = 54,
-        .ram_used_mb = 6554,
-        .ram_total_mb = 15667,
-        .gpu_pct = 8,
-        .gpu_temp_c = 49,
-        .vram_used_mb = 1229,
-        .vram_total_mb = 2048,
-        .battery_pct = 84,
-        .ac_plugged = true,
-        .net_down_bps = 124 * 1024,
-        .net_up_bps = 18 * 1024,
+    static const struct {
+        Metrics        m;
+        const wchar_t *want;
+    } cases[] = {
+        {
+            .m = {
+                .cpu_pct = 12, .cpu_temp_c = 54,
+                .ram_used_mb = 6554, .ram_total_mb = 15667,
+                .gpu_pct = 8, .gpu_temp_c = 49,
+                .vram_used_mb = 1229, .vram_total_mb = 2048,
+                .battery_pct = 84, .ac_plugged = true,
+                .net_down_bps = 124 * 1024, .net_up_bps = 18 * 1024,
+            },
+            .want = L"CPU 12% 54\x00B0 | RAM 6.4/15.3G | GPU 8% 49\x00B0 | VRAM 1.2/2.0G | BAT 84%+ | \x2193" L"124K \x2191" L"18K",
+        },
+        {
+            .m = {
+                .cpu_pct = 12, .cpu_temp_c = -1,
+                .ram_used_mb = 6554, .ram_total_mb = 15667,
+                .gpu_pct = -1, .gpu_temp_c = -1,
+                .vram_used_mb = -1, .vram_total_mb = 2048,
+                .battery_pct = -1, .ac_plugged = false,
+                .net_down_bps = 0, .net_up_bps = 0,
+            },
+            .want = L"CPU 12% --\x00B0 | RAM 6.4/15.3G | GPU --% --\x00B0 | VRAM -- | \x2193" L"0B \x2191" L"0B",
+        },
     };
-    wchar_t buf[160];
-    size_t len = format_overlay_line(&m, buf, 160);
-    CHECK(len > 0);
-    CHECK(wcscmp(buf, L"CPU 12% 54\x00B0 | RAM 6.4/15.3G | GPU 8% 49\x00B0 | VRAM 1.2/2.0G | BAT 84%+ | \x2193" L"124K \x2191" L"18K") == 0);
-
-    // Desktop without battery, unavailable temps/GPU
-    m.cpu_temp_c = -1;
-    m.gpu_pct = -1;
-    m.gpu_temp_c = -1;
-    m.vram_used_mb = -1;
-    m.battery_pct = -1;
-    m.net_down_bps = 0;
-    m.net_up_bps = 0;
-    format_overlay_line(&m, buf, 160);
-    CHECK(wcscmp(buf, L"CPU 12% --\x00B0 | RAM 6.4/15.3G | GPU --% --\x00B0 | VRAM -- | \x2193" L"0B \x2191" L"0B") == 0);
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
+        wchar_t buf[160];
+        size_t len = format_overlay_line(&cases[i].m, buf, ARRAY_LEN(buf));
+        CHECK(len == wcslen(cases[i].want));
+        CHECK(wcscmp(buf, cases[i].want) == 0);
+    }
 }
 
 static void test_composite_outlined_text(void) {
     uint32_t pixels[5 * 5];
     uint8_t scratch[5 * 5];
     memset(pixels, 0, sizeof(pixels));
-    // Single bright white glyph pixel at (2, 2)
     pixels[2 * 5 + 2] = 0x00FFFFFFu;
 
     composite_outlined_text(pixels, scratch, 5, 5, 5);
 
-    // Center glyph stays opaque premultiplied white
     CHECK(pixels[2 * 5 + 2] == 0xFFFFFFFFu);
-    // 1px neighbors become dark translucent outline (RGB == 0, A > 0)
     uint32_t nb = pixels[2 * 5 + 1];
     CHECK((nb & 0x00FFFFFFu) == 0u);
     CHECK((nb >> 24) == 219u);
-    // Corners outside 1px halo stay completely transparent
     CHECK(pixels[0] == 0u);
     CHECK(pixels[4 * 5 + 4] == 0u);
+
+    // Invalid dimensions and NULL buffers must be no-ops; active_w > stride clamps cleanly.
+    composite_outlined_text(NULL, scratch, 5, 5, 5);
+    composite_outlined_text(pixels, NULL, 5, 5, 5);
+    composite_outlined_text(pixels, scratch, 0, 5, 5);
+    composite_outlined_text(pixels, scratch, 5, -1, 5);
+    composite_outlined_text(pixels, scratch, 5, 5, 0);
+    memset(pixels, 0, sizeof(pixels));
+    pixels[2 * 5 + 2] = 0x00FFFFFFu;
+    composite_outlined_text(pixels, scratch, 5, 10, 5);
+    CHECK(pixels[2 * 5 + 2] == 0xFFFFFFFFu);
 }
 
 int main(void) {

@@ -4,6 +4,11 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 
+static uint64_t bytes_per_sec(uint64_t delta_bytes, uint64_t dt_ms) {
+    // Split division avoids uint64_t overflow on very large multi-GiB counter deltas.
+    return (delta_bytes / dt_ms) * 1000ull + ((delta_bytes % dt_ms) * 1000ull) / dt_ms;
+}
+
 void net_collect_sample(NetCollector *n, uint64_t now_ms, Metrics *out) {
     PMIB_IF_TABLE2 table = NULL;
     if (GetIfTable2(&table) != NO_ERROR || !table) {
@@ -34,8 +39,8 @@ void net_collect_sample(NetCollector *n, uint64_t now_ms, Metrics *out) {
         uint64_t dt = now_ms - n->prev_ms;
         uint64_t d_in = (in_bytes >= n->prev_in) ? (in_bytes - n->prev_in) : 0;
         uint64_t d_out = (out_bytes >= n->prev_out) ? (out_bytes - n->prev_out) : 0;
-        out->net_down_bps = (d_in * 1000ull) / dt;
-        out->net_up_bps = (d_out * 1000ull) / dt;
+        out->net_down_bps = bytes_per_sec(d_in, dt);
+        out->net_up_bps = bytes_per_sec(d_out, dt);
     }
 
     n->prev_in = in_bytes;

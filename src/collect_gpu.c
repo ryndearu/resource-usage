@@ -3,6 +3,7 @@
 #include "collect.h"
 #include <windows.h>
 #include <dxgi.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -74,19 +75,14 @@ typedef struct {
 
 #define PDH_FMT_LARGE 0x00000400u
 
-static struct {
-    FnOpenAdapterFromLuid open_luid;
-    FnCloseAdapter        close_adapter;
-    FnQueryAdapterInfo    query_info;
-    FnQueryStatistics     query_stats;
-    FnPdhCollectQueryData pdh_collect;
-    FnPdhGetFormattedCounterValue pdh_get;
-    FnPdhCloseQuery       pdh_close;
-} g_kmt;
-
 static const GUID k_iid_dxgi_factory1 = {
     0x770aae78u, 0xf26fu, 0x4dbau, { 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87 }
 };
+
+static int32_t bytes_to_mb_clamped(uint64_t bytes) {
+    uint64_t mb = bytes / (1024ull * 1024ull);
+    return (mb > (uint64_t)INT32_MAX) ? INT32_MAX : (int32_t)mb;
+}
 
 static bool discover_primary_gpu(GpuCollector *g) {
     HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
@@ -94,7 +90,7 @@ static bool discover_primary_gpu(GpuCollector *g) {
         return false;
     }
     FnCreateDXGIFactory1 create_factory =
-        (FnCreateDXGIFactory1)(void *)GetProcAddress(dxgi, "CreateDXGIFactory1");
+        (FnCreateDXGIFactory1)(GenericFn)GetProcAddress(dxgi, "CreateDXGIFactory1");
     IDXGIFactory1 *factory = NULL;
     bool found = false;
 
@@ -112,7 +108,7 @@ static bool discover_primary_gpu(GpuCollector *g) {
                         best_vram = desc.DedicatedVideoMemory;
                         g->luid_low = desc.AdapterLuid.LowPart;
                         g->luid_high = desc.AdapterLuid.HighPart;
-                        g->vram_total_mb = (int32_t)(desc.DedicatedVideoMemory / (1024ull * 1024ull));
+                        g->vram_total_mb = bytes_to_mb_clamped(desc.DedicatedVideoMemory);
                         found = true;
                     }
                 }
@@ -130,31 +126,35 @@ static void init_pdh_vram_fallback(GpuCollector *g) {
     if (!pdh) {
         return;
     }
-    FnPdhOpenQueryW open_q = (FnPdhOpenQueryW)(void *)GetProcAddress(pdh, "PdhOpenQueryW");
+    FnPdhOpenQueryW open_q = (FnPdhOpenQueryW)(GenericFn)GetProcAddress(pdh, "PdhOpenQueryW");
     FnPdhAddEnglishCounterW add_c =
-        (FnPdhAddEnglishCounterW)(void *)GetProcAddress(pdh, "PdhAddEnglishCounterW");
-    g_kmt.pdh_collect = (FnPdhCollectQueryData)(void *)GetProcAddress(pdh, "PdhCollectQueryData");
-    g_kmt.pdh_get =
-        (FnPdhGetFormattedCounterValue)(void *)GetProcAddress(pdh, "PdhGetFormattedCounterValue");
-    g_kmt.pdh_close = (FnPdhCloseQuery)(void *)GetProcAddress(pdh, "PdhCloseQuery");
+        (FnPdhAddEnglishCounterW)(GenericFn)GetProcAddress(pdh, "PdhAddEnglishCounterW");
+    g->fn_pdh_collect = (GenericFn)GetProcAddress(pdh, "PdhCollectQueryData");
+    g->fn_pdh_get     = (GenericFn)GetProcAddress(pdh, "PdhGetFormattedCounterValue");
+    g->fn_pdh_close   = (GenericFn)GetProcAddress(pdh, "PdhCloseQuery");
+
+    wchar_t path[128];
+    int written = _snwprintf(path, 128,
+                             L"\\GPU Adapter Memory(luid_0x%08lX_0x%08lX_phys_0)\\Dedicated Usage",
+                             (unsigned long)(uint32_t)g->luid_high, (unsigned long)g->luid_low);
+    if (written <= 0 || written >= 128) {
+        g->fn_pdh_collect = g->fn_pdh_get = g->fn_pdh_close = NULL;
+        FreeLibrary(pdh);
+        return;
+    }
 
     HANDLE q = NULL, c = NULL;
-    wchar_t path[128];
-    _snwprintf(path, 128,
-               L"\\GPU Adapter Memory(luid_0x%08lX_0x%08lX_phys_0)\\Dedicated Usage",
-               (unsigned long)(uint32_t)g->luid_high, (unsigned long)g->luid_low);
-    path[127] = L'\0';
-
-    if (open_q && add_c && g_kmt.pdh_collect && g_kmt.pdh_get && g_kmt.pdh_close &&
+    if (open_q && add_c && g->fn_pdh_collect && g->fn_pdh_get && g->fn_pdh_close &&
         open_q(NULL, 0, &q) == 0 && add_c(q, path, 0, &c) == 0) {
         g->pdh_dll = pdh;
         g->pdh_query = q;
         g->pdh_vram_counter = c;
         return;
     }
-    if (q && g_kmt.pdh_close) {
-        g_kmt.pdh_close(q);
+    if (q && g->fn_pdh_close) {
+        ((FnPdhCloseQuery)g->fn_pdh_close)(q);
     }
+    g->fn_pdh_collect = g->fn_pdh_get = g->fn_pdh_close = NULL;
     FreeLibrary(pdh);
 }
 
@@ -167,10 +167,10 @@ void gpu_collect_init(GpuCollector *g) {
     if (!gdi) {
         return;
     }
-    g_kmt.open_luid     = (FnOpenAdapterFromLuid)(void *)GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid");
-    g_kmt.close_adapter = (FnCloseAdapter)(void *)GetProcAddress(gdi, "D3DKMTCloseAdapter");
-    g_kmt.query_info    = (FnQueryAdapterInfo)(void *)GetProcAddress(gdi, "D3DKMTQueryAdapterInfo");
-    g_kmt.query_stats   = (FnQueryStatistics)(void *)GetProcAddress(gdi, "D3DKMTQueryStatistics");
+    g->fn_open_luid     = (GenericFn)GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid");
+    g->fn_close_adapter = (GenericFn)GetProcAddress(gdi, "D3DKMTCloseAdapter");
+    g->fn_query_info    = (GenericFn)GetProcAddress(gdi, "D3DKMTQueryAdapterInfo");
+    g->fn_query_stats   = (GenericFn)GetProcAddress(gdi, "D3DKMTQueryStatistics");
 
     LARGE_INTEGER freq;
     if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
@@ -178,21 +178,22 @@ void gpu_collect_init(GpuCollector *g) {
     }
 
     LUID luid = { g->luid_low, g->luid_high };
-    if (g_kmt.open_luid) {
+    if (g->fn_open_luid) {
         KmtOpenAdapterFromLuid oa;
         memset(&oa, 0, sizeof(oa));
         oa.adapter_luid = luid;
-        if (g_kmt.open_luid(&oa) == 0) {
+        if (((FnOpenAdapterFromLuid)g->fn_open_luid)(&oa) == 0) {
             g->h_adapter = oa.h_adapter;
         }
     }
 
-    if (g_kmt.query_stats) {
+    if (g->fn_query_stats) {
+        FnQueryStatistics query_stats = (FnQueryStatistics)g->fn_query_stats;
         KmtQueryStatistics qs;
         memset(&qs, 0, sizeof(qs));
         qs.type = D3DKMT_QS_ADAPTER;
         qs.adapter_luid = luid;
-        if (g_kmt.query_stats(&qs) == 0) {
+        if (query_stats(&qs) == 0) {
             const uint32_t *u32 = (const uint32_t *)qs.result_words;
             uint32_t nb_segments = u32[0];
             uint32_t node_count = u32[1];
@@ -204,7 +205,7 @@ void gpu_collect_init(GpuCollector *g) {
                 qs.type = D3DKMT_QS_SEGMENT;
                 qs.adapter_luid = luid;
                 qs.query_id = i;
-                if (g_kmt.query_stats(&qs) == 0) {
+                if (query_stats(&qs) == 0) {
                     const uint8_t *rb = (const uint8_t *)qs.result_words;
                     uint64_t commit_limit = 0;
                     uint32_t aperture = 1;
@@ -219,7 +220,7 @@ void gpu_collect_init(GpuCollector *g) {
                 }
             }
             if (g->vram_total_mb <= 0 && seg_total_bytes > 0) {
-                g->vram_total_mb = (int32_t)(seg_total_bytes / (1024ull * 1024ull));
+                g->vram_total_mb = bytes_to_mb_clamped(seg_total_bytes);
             }
         }
     }
@@ -231,7 +232,7 @@ void gpu_collect_init(GpuCollector *g) {
 }
 
 static int16_t read_gpu_temp(const GpuCollector *g) {
-    if (!g->h_adapter || !g_kmt.query_info) {
+    if (!g->h_adapter || !g->fn_query_info) {
         return -1;
     }
     KmtAdapterPerfData perf;
@@ -241,7 +242,7 @@ static int16_t read_gpu_temp(const GpuCollector *g) {
     qi.type = KMTQAITYPE_ADAPTERPERFDATA;
     qi.private_data = &perf;
     qi.private_data_size = sizeof(perf);
-    if (g_kmt.query_info(&qi) != 0 || perf.temperature == 0) {
+    if (((FnQueryAdapterInfo)g->fn_query_info)(&qi) != 0 || perf.temperature == 0) {
         return -1;
     }
     // WDDM reports deci-Celsius (e.g. 485 = 48.5 C); guard drivers that return whole Celsius.
@@ -257,45 +258,55 @@ void gpu_collect_sample(GpuCollector *g, Metrics *out) {
     out->gpu_temp_c = read_gpu_temp(g);
 
     LUID luid = { g->luid_low, g->luid_high };
-    if (g_kmt.query_stats && g->node_count > 0 && g->qpc_freq > 0) {
-        LARGE_INTEGER now_li;
-        QueryPerformanceCounter(&now_li);
-        uint64_t now_qpc = (uint64_t)now_li.QuadPart;
-        uint64_t elapsed_100ns = 0;
-        if (g->has_prev_node && now_qpc > g->prev_qpc) {
-            elapsed_100ns = ((now_qpc - g->prev_qpc) * 10000000ull) / g->qpc_freq;
-        }
+    FnQueryStatistics query_stats = (FnQueryStatistics)g->fn_query_stats;
 
-        uint64_t max_pct = 0;
-        bool any_ok = false;
-        for (uint32_t i = 0; i < g->node_count; ++i) {
-            KmtQueryStatistics qs;
-            memset(&qs, 0, sizeof(qs));
-            qs.type = D3DKMT_QS_NODE;
-            qs.adapter_luid = luid;
-            qs.query_id = i;
-            if (g_kmt.query_stats(&qs) == 0) {
-                int64_t rt = 0;
-                memcpy(&rt, qs.result_words, sizeof(rt));
-                if (g->has_prev_node && elapsed_100ns > 0 && rt >= g->prev_node_rt[i]) {
-                    uint64_t delta = (uint64_t)(rt - g->prev_node_rt[i]);
-                    uint64_t pct = (delta * 100ull + elapsed_100ns / 2ull) / elapsed_100ns;
-                    if (pct > max_pct) {
-                        max_pct = pct;
-                    }
-                    any_ok = true;
+    if (query_stats && g->node_count > 0 && g->qpc_freq > 0) {
+        LARGE_INTEGER now_li;
+        if (QueryPerformanceCounter(&now_li) && now_li.QuadPart >= 0) {
+            uint64_t now_qpc = (uint64_t)now_li.QuadPart;
+            uint64_t elapsed_100ns = 0;
+            if (g->has_prev_node && now_qpc > g->prev_qpc) {
+                uint64_t dt = now_qpc - g->prev_qpc;
+                uint64_t whole = dt / g->qpc_freq;
+                uint64_t rem = dt % g->qpc_freq;
+                if (whole <= UINT64_MAX / 10000000ull) {
+                    elapsed_100ns = whole * 10000000ull + (rem * 10000000ull) / g->qpc_freq;
                 }
-                g->prev_node_rt[i] = rt;
             }
-        }
-        g->prev_qpc = now_qpc;
-        g->has_prev_node = true;
-        if (any_ok) {
-            out->gpu_pct = (max_pct > 100ull) ? 100 : (int16_t)max_pct;
+
+            uint64_t max_pct = 0;
+            bool any_ok = false;
+            for (uint32_t i = 0; i < g->node_count; ++i) {
+                KmtQueryStatistics qs;
+                memset(&qs, 0, sizeof(qs));
+                qs.type = D3DKMT_QS_NODE;
+                qs.adapter_luid = luid;
+                qs.query_id = i;
+                if (query_stats(&qs) == 0) {
+                    int64_t rt = 0;
+                    memcpy(&rt, qs.result_words, sizeof(rt));
+                    if (g->has_prev_node && elapsed_100ns > 0 && rt >= g->prev_node_rt[i]) {
+                        uint64_t delta = (uint64_t)(rt - g->prev_node_rt[i]);
+                        uint64_t pct = (delta >= elapsed_100ns)
+                                           ? 100ull
+                                           : (delta * 100ull + elapsed_100ns / 2ull) / elapsed_100ns;
+                        if (pct > max_pct) {
+                            max_pct = pct;
+                        }
+                        any_ok = true;
+                    }
+                    g->prev_node_rt[i] = rt;
+                }
+            }
+            g->prev_qpc = now_qpc;
+            g->has_prev_node = true;
+            if (any_ok) {
+                out->gpu_pct = (max_pct > 100ull) ? 100 : (int16_t)max_pct;
+            }
         }
     }
 
-    if (g_kmt.query_stats && g->ded_seg_count > 0) {
+    if (query_stats && g->ded_seg_count > 0) {
         uint64_t resident = 0;
         bool any_ok = false;
         for (uint32_t i = 0; i < g->ded_seg_count; ++i) {
@@ -304,7 +315,7 @@ void gpu_collect_sample(GpuCollector *g, Metrics *out) {
             qs.type = D3DKMT_QS_SEGMENT;
             qs.adapter_luid = luid;
             qs.query_id = g->ded_seg_ids[i];
-            if (g_kmt.query_stats(&qs) == 0) {
+            if (query_stats(&qs) == 0) {
                 uint64_t bytes = 0;
                 memcpy(&bytes, (const uint8_t *)qs.result_words + 16, sizeof(bytes));
                 resident += bytes;
@@ -312,28 +323,29 @@ void gpu_collect_sample(GpuCollector *g, Metrics *out) {
             }
         }
         if (any_ok) {
-            out->vram_used_mb = (int32_t)(resident / (1024ull * 1024ull));
+            out->vram_used_mb = bytes_to_mb_clamped(resident);
         }
-    } else if (g->pdh_query && g->pdh_vram_counter && g_kmt.pdh_collect && g_kmt.pdh_get) {
-        if (g_kmt.pdh_collect((HANDLE)g->pdh_query) == 0) {
+    } else if (g->pdh_query && g->pdh_vram_counter && g->fn_pdh_collect && g->fn_pdh_get) {
+        if (((FnPdhCollectQueryData)g->fn_pdh_collect)((HANDLE)g->pdh_query) == 0) {
             PdhFmtCounterValue val;
             memset(&val, 0, sizeof(val));
-            if (g_kmt.pdh_get((HANDLE)g->pdh_vram_counter, PDH_FMT_LARGE, NULL, &val) == 0 &&
+            if (((FnPdhGetFormattedCounterValue)g->fn_pdh_get)(
+                    (HANDLE)g->pdh_vram_counter, PDH_FMT_LARGE, NULL, &val) == 0 &&
                 val.large_value >= 0) {
-                out->vram_used_mb = (int32_t)((uint64_t)val.large_value / (1024ull * 1024ull));
+                out->vram_used_mb = bytes_to_mb_clamped((uint64_t)val.large_value);
             }
         }
     }
 }
 
 void gpu_collect_shutdown(GpuCollector *g) {
-    if (g->h_adapter && g_kmt.close_adapter) {
+    if (g->h_adapter && g->fn_close_adapter) {
         KmtCloseAdapter ca = { g->h_adapter };
-        g_kmt.close_adapter(&ca);
+        ((FnCloseAdapter)g->fn_close_adapter)(&ca);
         g->h_adapter = 0;
     }
-    if (g->pdh_query && g_kmt.pdh_close) {
-        g_kmt.pdh_close((HANDLE)g->pdh_query);
+    if (g->pdh_query && g->fn_pdh_close) {
+        ((FnPdhCloseQuery)g->fn_pdh_close)((HANDLE)g->pdh_query);
         g->pdh_query = NULL;
     }
     if (g->pdh_dll) {

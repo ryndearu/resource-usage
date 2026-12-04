@@ -8,6 +8,14 @@
 #define MAX_GPU_NODES    64
 #define MAX_GPU_SEGMENTS 32
 
+typedef void (*GenericFn)(void);
+
+typedef enum {
+    CPU_VENDOR_UNKNOWN = 0,
+    CPU_VENDOR_AMD     = 1,
+    CPU_VENDOR_INTEL   = 2
+} CpuVendor;
+
 typedef struct {
     uint64_t prev_idle;
     uint64_t prev_total;
@@ -15,11 +23,17 @@ typedef struct {
 } SysCollector;
 
 typedef struct {
-    void   *dll;
-    void   *pci_mutex;
-    int     vendor; // 0 = unknown, 1 = AMD, 2 = Intel
-    uint8_t intel_tj_max;
-    bool    active;
+    void      *dll;
+    void      *pci_mutex;
+    GenericFn  fn_init;
+    GenericFn  fn_deinit;
+    GenericFn  fn_status;
+    GenericFn  fn_write_pci;
+    GenericFn  fn_read_pci;
+    GenericFn  fn_rdmsr;
+    CpuVendor  vendor;
+    uint8_t    intel_tj_max;
+    bool       active;
 } CpuTempCollector;
 
 typedef struct {
@@ -30,21 +44,28 @@ typedef struct {
 } NetCollector;
 
 typedef struct {
-    uint32_t luid_low;
-    int32_t  luid_high;
-    int32_t  vram_total_mb;
-    uint32_t h_adapter;
-    uint32_t node_count;
-    uint32_t ded_seg_ids[MAX_GPU_SEGMENTS];
-    uint32_t ded_seg_count;
-    int64_t  prev_node_rt[MAX_GPU_NODES];
-    uint64_t prev_qpc;
-    uint64_t qpc_freq;
-    bool     has_prev_node;
-    bool     ready;
-    void    *pdh_dll;
-    void    *pdh_query;
-    void    *pdh_vram_counter;
+    uint32_t  luid_low;
+    int32_t   luid_high;
+    int32_t   vram_total_mb;
+    uint32_t  h_adapter;
+    uint32_t  node_count;
+    uint32_t  ded_seg_ids[MAX_GPU_SEGMENTS];
+    uint32_t  ded_seg_count;
+    int64_t   prev_node_rt[MAX_GPU_NODES];
+    uint64_t  prev_qpc;
+    uint64_t  qpc_freq;
+    bool      has_prev_node;
+    bool      ready;
+    void     *pdh_dll;
+    void     *pdh_query;
+    void     *pdh_vram_counter;
+    GenericFn fn_open_luid;
+    GenericFn fn_close_adapter;
+    GenericFn fn_query_info;
+    GenericFn fn_query_stats;
+    GenericFn fn_pdh_collect;
+    GenericFn fn_pdh_get;
+    GenericFn fn_pdh_close;
 } GpuCollector;
 
 typedef struct {
