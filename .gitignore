@@ -7,3 +7,4 @@ build-san/
 *.o
 *.lib
 *.tmp
+resource-usage.ini

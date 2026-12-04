@@ -101,6 +101,8 @@ static void test_format_rate(void) {
         { 595, L"0.58K" },
         { 10239, L"10.0K" },
         { 18ull * 1024, L"18.0K" },
+        { 102348, L"99.9K" },
+        { 102349, L"0.10M" },
         { 100ull * 1024 - 1, L"0.10M" },
         { 124ull * 1024, L"0.12M" },
         { 4ull * 1024 * 1024 + 512ull * 1024, L"4.50M" },
@@ -142,17 +144,33 @@ static void test_format_overlay_line(void) {
         .battery_pct = -1, .ac_plugged = false,
         .net_down_bps = 0, .net_up_bps = 0,
     };
+    static const Metrics up_heavy = {
+        .net_down_bps = 0, .net_up_bps = 24ull * 1024 * 1024 + 307ull * 1024,
+    };
+    static const Metrics gig_pair = {
+        .net_down_bps = 2ull * 1024 * 1024 * 1024, .net_up_bps = 24ull * 1024 * 1024,
+    };
+    static const Metrics boundary_pair = {
+        .net_down_bps = 102349, .net_up_bps = 50ull * 1024,
+    };
+    static const Metrics kb_pair = {
+        .net_down_bps = 18ull * 1024, .net_up_bps = 5ull * 1024,
+    };
     static const struct {
         const Metrics *m;
         uint32_t       mask;
         const wchar_t *want;
     } cases[] = {
-        { &full, METRIC_ALL, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | \x2193" L"0.12M \x2191" L"18.0K | BAT 84%+" },
+        { &full, METRIC_ALL, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | \x2193" L"0.12M \x2191" L"0.02M | BAT 84%+" },
         { &full, METRIC_DEFAULT, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G" },
         { &non_admin, METRIC_DEFAULT, L"CPU 12% | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G" },
         { &full, METRIC_ALL & ~METRIC_NET, L"CPU 12% 54\x00B0 | GPU 8% 49\x00B0 | RAM 6.4/15.3G | VRAM 1.2/2.0G | BAT 84%+" },
         { &full, METRIC_CPU | METRIC_BAT, L"CPU 12% 54\x00B0 | BAT 84%+" },
-        { &full, METRIC_NET, L"\x2193" L"0.12M \x2191" L"18.0K" },
+        { &full, METRIC_NET, L"\x2193" L"0.12M \x2191" L"0.02M" },
+        { &up_heavy, METRIC_NET, L"\x2193" L"0.00M \x2191" L"24.3M" },
+        { &gig_pair, METRIC_NET, L"\x2193" L"2.00G \x2191" L"0.02G" },
+        { &boundary_pair, METRIC_NET, L"\x2193" L"0.10M \x2191" L"0.05M" },
+        { &kb_pair, METRIC_NET, L"\x2193" L"18.0K \x2191" L"5.00K" },
         { &full, 0u, L"" },
         { &desktop_missing, METRIC_ALL, L"CPU 12% --\x00B0 | GPU --% --\x00B0 | RAM 6.4/15.3G | VRAM -- | \x2193" L"0.00K \x2191" L"0.00K" },
         { &desktop_missing, METRIC_BAT, L"" },

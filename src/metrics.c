@@ -46,23 +46,31 @@ static void wbuf_temp(WBuf *b, int16_t temp_c) {
     wbuf_ch(b, 0x00B0);
 }
 
-static void wbuf_rate(WBuf *b, uint64_t bps) {
-    // Fixed 5 monospace chars (D.DDu or DD.Du) prevents network spikes from shifting the line.
-    static const uint64_t k_unit[3] = {
-        1024ull,
-        1024ull * 1024ull,
-        1024ull * 1024ull * 1024ull,
-    };
-    static const wchar_t k_suffix[3] = { L'K', L'M', L'G' };
+static const uint64_t k_rate_unit[3] = {
+    1024ull,
+    1024ull * 1024ull,
+    1024ull * 1024ull * 1024ull,
+};
 
-    size_t u = 0;
-    if (bps >= 100ull * k_unit[1]) {
-        u = 2;
-    } else if (bps >= 100ull * k_unit[0]) {
-        u = 1;
+static size_t rate_unit_for(uint64_t bps) {
+    // Promote whenever rounding at 1 decimal reaches 100.0 so a synced down/up pair never splits units.
+    for (size_t u = 0; u < 2; ++u) {
+        uint64_t div = k_rate_unit[u];
+        uint64_t whole = bps / div;
+        if (whole < 99ull) {
+            return u;
+        }
+        if (whole == 99ull && ((bps % div) * 10ull + div / 2ull) / div < 10ull) {
+            return u;
+        }
     }
+    return 2;
+}
 
-    uint64_t div = k_unit[u];
+static void wbuf_rate_unit(WBuf *b, uint64_t bps, size_t u) {
+    // Fixed 5 monospace chars (D.DDu or DD.Du) prevents network spikes from shifting the line.
+    static const wchar_t k_suffix[3] = { L'K', L'M', L'G' };
+    uint64_t div = k_rate_unit[u];
     uint64_t whole = bps / div;
     uint64_t rem = bps % div;
 
@@ -91,11 +99,6 @@ static void wbuf_rate(WBuf *b, uint64_t bps) {
         tenths = 0ull;
     }
     if (whole >= 100ull) {
-        if (u < 2) {
-            wbuf_str(b, L"0.10");
-            wbuf_ch(b, k_suffix[u + 1]);
-            return;
-        }
         whole = 99ull;
         tenths = 9ull;
     }
@@ -198,7 +201,7 @@ void format_rate_w(uint64_t bytes_per_sec, wchar_t *out, size_t cap) {
         return;
     }
     WBuf b = { out, cap, 0 };
-    wbuf_rate(&b, bytes_per_sec);
+    wbuf_rate_unit(&b, bytes_per_sec, rate_unit_for(bytes_per_sec));
     b.buf[b.len] = L'\0';
 }
 
@@ -256,12 +259,14 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
     }
 
     if (mask & METRIC_NET) {
+        uint64_t peak = (m->net_down_bps > m->net_up_bps) ? m->net_down_bps : m->net_up_bps;
+        size_t u = rate_unit_for(peak);
         wbuf_sep(&b, &any);
         wbuf_ch(&b, 0x2193);
-        wbuf_rate(&b, m->net_down_bps);
+        wbuf_rate_unit(&b, m->net_down_bps, u);
         wbuf_ch(&b, L' ');
         wbuf_ch(&b, 0x2191);
-        wbuf_rate(&b, m->net_up_bps);
+        wbuf_rate_unit(&b, m->net_up_bps, u);
     }
 
     if ((mask & METRIC_BAT) && m->battery_pct >= 0) {

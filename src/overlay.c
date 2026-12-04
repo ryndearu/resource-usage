@@ -1,5 +1,6 @@
 #include "overlay.h"
 #include "collect.h"
+#include "config.h"
 #include "metrics.h"
 #include "surface.h"
 #include "tray.h"
@@ -17,10 +18,8 @@ typedef struct {
     HWND           hwnd;
     OverlaySurface surface;
     bool           visible;
-    uint32_t       metric_mask;
-    OpacityStep    opacity;
-    AlignH         align_h;
-    AlignV         align_v;
+    OverlayConfig  cfg;
+    wchar_t        config_path[MAX_PATH];
     size_t         last_len;
     wchar_t        last_line[LINE_BUF_CAP];
     Collector      collector;
@@ -62,15 +61,15 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
         st->last_len = clamped;
     }
     surface_present(&st->surface, st->hwnd, st->last_line, st->last_len,
-                    opacity_step_to_alpha(st->opacity), st->align_h, st->align_v);
+                    opacity_step_to_alpha(st->cfg.opacity), st->cfg.align_h, st->cfg.align_v);
 }
 
 static void tick_update(OverlayState *st, bool force_draw) {
     Metrics m;
-    uint64_t now_ms = (st->metric_mask & METRIC_NET) ? GetTickCount64() : 0u;
-    collector_sample(&st->collector, now_ms, st->metric_mask, &m);
+    uint64_t now_ms = (st->cfg.metric_mask & METRIC_NET) ? GetTickCount64() : 0u;
+    collector_sample(&st->collector, now_ms, st->cfg.metric_mask, &m);
     wchar_t line[LINE_BUF_CAP];
-    size_t len = format_overlay_line(&m, st->metric_mask, line, LINE_BUF_CAP);
+    size_t len = format_overlay_line(&m, st->cfg.metric_mask, line, LINE_BUF_CAP);
     render_line(st, line, len, force_draw);
 }
 
@@ -114,7 +113,8 @@ static void handle_command(OverlayState *st, WORD id) {
     }
     for (size_t i = 0; i < sizeof(metric_cmds) / sizeof(metric_cmds[0]); ++i) {
         if (id == metric_cmds[i].id) {
-            st->metric_mask ^= metric_cmds[i].flag;
+            st->cfg.metric_mask ^= metric_cmds[i].flag;
+            config_save(st->config_path, &st->cfg);
             if (st->visible) {
                 tick_update(st, true);
             }
@@ -122,14 +122,15 @@ static void handle_command(OverlayState *st, WORD id) {
         }
     }
     if (id >= IDM_OPACITY_70 && id <= IDM_OPACITY_100) {
-        st->opacity = (OpacityStep)(id - IDM_OPACITY_70);
+        st->cfg.opacity = (OpacityStep)(id - IDM_OPACITY_70);
     } else if (id >= IDM_ALIGN_TOP && id <= IDM_ALIGN_BOTTOM) {
-        st->align_v = (AlignV)(id - IDM_ALIGN_TOP);
+        st->cfg.align_v = (AlignV)(id - IDM_ALIGN_TOP);
     } else if (id >= IDM_ALIGN_LEFT && id <= IDM_ALIGN_RIGHT) {
-        st->align_h = (AlignH)(id - IDM_ALIGN_LEFT);
+        st->cfg.align_h = (AlignH)(id - IDM_ALIGN_LEFT);
     } else {
         return;
     }
+    config_save(st->config_path, &st->cfg);
     if (st->visible && st->last_len > 0) {
         render_line(st, st->last_line, st->last_len, true);
     }
@@ -151,8 +152,8 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
     case WM_TRAYICON:
         if (st && lp == WM_RBUTTONUP) {
-            tray_show_menu(&st->tray, st->visible, st->metric_mask,
-                           st->opacity, st->align_h, st->align_v);
+            tray_show_menu(&st->tray, st->visible, st->cfg.metric_mask,
+                           st->cfg.opacity, st->cfg.align_h, st->cfg.align_v);
         }
         return 0;
 
@@ -225,10 +226,8 @@ HWND overlay_create(HINSTANCE inst) {
     }
     st->hwnd = hwnd;
     st->visible = true;
-    st->metric_mask = METRIC_DEFAULT;
-    st->opacity = OPACITY_80;
-    st->align_h = ALIGN_H_RIGHT;
-    st->align_v = ALIGN_V_TOP;
+    config_init_path(st->config_path, MAX_PATH);
+    config_load(st->config_path, &st->cfg);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
 
     if (!surface_rebuild(&st->surface, query_window_dpi(hwnd), 0)) {
