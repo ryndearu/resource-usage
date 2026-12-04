@@ -42,6 +42,23 @@ static UINT opacity_menu_id(OpacityStep step) {
     return IDM_OPACITY_80;
 }
 
+static UINT align_v_menu_id(AlignV v) {
+    switch (v) {
+    case ALIGN_V_TOP:    return IDM_ALIGN_TOP;
+    case ALIGN_V_BOTTOM: return IDM_ALIGN_BOTTOM;
+    }
+    return IDM_ALIGN_TOP;
+}
+
+static UINT align_h_menu_id(AlignH h) {
+    switch (h) {
+    case ALIGN_H_LEFT:   return IDM_ALIGN_LEFT;
+    case ALIGN_H_CENTER: return IDM_ALIGN_CENTER;
+    case ALIGN_H_RIGHT:  return IDM_ALIGN_RIGHT;
+    }
+    return IDM_ALIGN_RIGHT;
+}
+
 static HMENU build_metrics_submenu(uint32_t mask) {
     static const struct {
         UINT           id;
@@ -66,6 +83,28 @@ static HMENU build_metrics_submenu(uint32_t mask) {
             return NULL;
         }
     }
+    return sub;
+}
+
+static HMENU build_position_submenu(AlignH align_h, AlignV align_v) {
+    HMENU sub = CreatePopupMenu();
+    if (!sub) {
+        return NULL;
+    }
+    bool ok = AppendMenuW(sub, MF_STRING, IDM_ALIGN_TOP, L"Top") &&
+              AppendMenuW(sub, MF_STRING, IDM_ALIGN_BOTTOM, L"Bottom") &&
+              AppendMenuW(sub, MF_SEPARATOR, 0, NULL) &&
+              AppendMenuW(sub, MF_STRING, IDM_ALIGN_LEFT, L"Left") &&
+              AppendMenuW(sub, MF_STRING, IDM_ALIGN_CENTER, L"Center") &&
+              AppendMenuW(sub, MF_STRING, IDM_ALIGN_RIGHT, L"Right");
+    if (!ok) {
+        DestroyMenu(sub);
+        return NULL;
+    }
+    CheckMenuRadioItem(sub, IDM_ALIGN_TOP, IDM_ALIGN_BOTTOM,
+                       align_v_menu_id(align_v), MF_BYCOMMAND);
+    CheckMenuRadioItem(sub, IDM_ALIGN_LEFT, IDM_ALIGN_RIGHT,
+                       align_h_menu_id(align_h), MF_BYCOMMAND);
     return sub;
 }
 
@@ -94,40 +133,37 @@ static HMENU build_opacity_submenu(OpacityStep opacity) {
     return sub;
 }
 
+static bool attach_submenu(HMENU parent, HMENU *sub, const wchar_t *label) {
+    if (!*sub || !AppendMenuW(parent, MF_POPUP, (UINT_PTR)*sub, label)) {
+        return false;
+    }
+    *sub = NULL; // Owned by parent menu once attached.
+    return true;
+}
+
 void tray_show_menu(const Tray *t, bool overlay_visible,
-                    uint32_t metric_mask, OpacityStep opacity) {
+                    uint32_t metric_mask, OpacityStep opacity,
+                    AlignH align_h, AlignV align_v) {
     HMENU menu = CreatePopupMenu();
     if (!menu) {
         return;
     }
     HMENU m_sub = build_metrics_submenu(metric_mask);
+    HMENU p_sub = build_position_submenu(align_h, align_v);
     HMENU o_sub = build_opacity_submenu(opacity);
-    if (!m_sub || !o_sub) {
-        if (m_sub) DestroyMenu(m_sub);
-        if (o_sub) DestroyMenu(o_sub);
-        DestroyMenu(menu);
-        return;
-    }
 
-    bool built = AppendMenuW(menu, MF_STRING, IDM_TRAY_TOGGLE,
+    bool built = m_sub && p_sub && o_sub &&
+                 AppendMenuW(menu, MF_STRING, IDM_TRAY_TOGGLE,
                              overlay_visible ? L"Hide Overlay" : L"Show Overlay") &&
-                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    if (built && AppendMenuW(menu, MF_POPUP, (UINT_PTR)m_sub, L"Metrics")) {
-        m_sub = NULL; // Owned by parent menu once attached.
-    } else {
-        built = false;
-    }
-    if (built && AppendMenuW(menu, MF_POPUP, (UINT_PTR)o_sub, L"Opacity")) {
-        o_sub = NULL;
-    } else {
-        built = false;
-    }
-    if (built) {
-        built = AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
-                AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, L"Exit");
-    }
+                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
+                 attach_submenu(menu, &m_sub, L"Metrics") &&
+                 attach_submenu(menu, &p_sub, L"Position") &&
+                 attach_submenu(menu, &o_sub, L"Opacity") &&
+                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
+                 AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, L"Exit");
 
     if (m_sub) DestroyMenu(m_sub);
+    if (p_sub) DestroyMenu(p_sub);
     if (o_sub) DestroyMenu(o_sub);
 
     POINT pt = { 0, 0 };

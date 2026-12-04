@@ -19,6 +19,8 @@ typedef struct {
     bool           visible;
     uint32_t       metric_mask;
     OpacityStep    opacity;
+    AlignH         align_h;
+    AlignV         align_v;
     size_t         last_len;
     wchar_t        last_line[LINE_BUF_CAP];
     Collector      collector;
@@ -60,12 +62,13 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
         st->last_len = clamped;
     }
     surface_present(&st->surface, st->hwnd, st->last_line, st->last_len,
-                    opacity_step_to_alpha(st->opacity));
+                    opacity_step_to_alpha(st->opacity), st->align_h, st->align_v);
 }
 
 static void tick_update(OverlayState *st, bool force_draw) {
     Metrics m;
-    collector_sample(&st->collector, GetTickCount64(), st->metric_mask, &m);
+    uint64_t now_ms = (st->metric_mask & METRIC_NET) ? GetTickCount64() : 0u;
+    collector_sample(&st->collector, now_ms, st->metric_mask, &m);
     wchar_t line[LINE_BUF_CAP];
     size_t len = format_overlay_line(&m, st->metric_mask, line, LINE_BUF_CAP);
     render_line(st, line, len, force_draw);
@@ -120,9 +123,15 @@ static void handle_command(OverlayState *st, WORD id) {
     }
     if (id >= IDM_OPACITY_70 && id <= IDM_OPACITY_100) {
         st->opacity = (OpacityStep)(id - IDM_OPACITY_70);
-        if (st->visible && st->last_len > 0) {
-            render_line(st, st->last_line, st->last_len, true);
-        }
+    } else if (id >= IDM_ALIGN_TOP && id <= IDM_ALIGN_BOTTOM) {
+        st->align_v = (AlignV)(id - IDM_ALIGN_TOP);
+    } else if (id >= IDM_ALIGN_LEFT && id <= IDM_ALIGN_RIGHT) {
+        st->align_h = (AlignH)(id - IDM_ALIGN_LEFT);
+    } else {
+        return;
+    }
+    if (st->visible && st->last_len > 0) {
+        render_line(st, st->last_line, st->last_len, true);
     }
 }
 
@@ -143,7 +152,8 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_TRAYICON:
         if (st) {
             if (lp == WM_RBUTTONUP) {
-                tray_show_menu(&st->tray, st->visible, st->metric_mask, st->opacity);
+                tray_show_menu(&st->tray, st->visible, st->metric_mask,
+                               st->opacity, st->align_h, st->align_v);
             } else if (lp == WM_LBUTTONUP) {
                 toggle_visibility(st);
             }
@@ -166,10 +176,17 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
 
     case WM_DISPLAYCHANGE:
-        if (st && st->visible) {
+    case WM_SETTINGCHANGE:
+        if (st && st->visible && (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA)) {
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             render_line(st, st->last_line, st->last_len, true);
+        }
+        return 0;
+
+    case WM_ENDSESSION:
+        if (wp) {
+            DestroyWindow(hwnd);
         }
         return 0;
 
@@ -220,6 +237,8 @@ HWND overlay_create(HINSTANCE inst) {
     st->visible = true;
     st->metric_mask = METRIC_DEFAULT;
     st->opacity = OPACITY_80;
+    st->align_h = ALIGN_H_RIGHT;
+    st->align_v = ALIGN_V_TOP;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
 
     if (!surface_rebuild(&st->surface, query_window_dpi(hwnd), 0)) {

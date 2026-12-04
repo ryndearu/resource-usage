@@ -94,16 +94,18 @@ static bool resolve_module_path(const wchar_t *mod_name, wchar_t *out, size_t ca
                 break;
             }
         }
-        if (join_path(sub, MAX_PATH, dir, L"modules") &&
-            join_path(out, cap, sub, mod_name) && file_exists(out)) {
-            return true;
-        }
-        if (join_path(out, cap, dir, mod_name) && file_exists(out)) {
-            return true;
-        }
-        if (join_path(sub, MAX_PATH, dir, L"..\\modules") &&
-            join_path(out, cap, sub, mod_name) && file_exists(out)) {
-            return true;
+        static const wchar_t *const k_rel[] = { L"modules", L"", L"..\\modules" };
+        for (size_t i = 0; i < sizeof(k_rel) / sizeof(k_rel[0]); ++i) {
+            const wchar_t *base = dir;
+            if (k_rel[i][0] != L'\0') {
+                if (!join_path(sub, MAX_PATH, dir, k_rel[i])) {
+                    continue;
+                }
+                base = sub;
+            }
+            if (join_path(out, cap, base, mod_name) && file_exists(out)) {
+                return true;
+            }
         }
     }
 
@@ -242,10 +244,12 @@ void cpu_temp_init(CpuTempCollector *t) {
         return;
     }
 
-    // Shared with HWiNFO / LibreHardwareMonitor to serialize SMN index/data (0x60/0x64) pairs.
-    t->pci_mutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
-    if (!t->pci_mutex) {
-        t->pci_mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_PCI");
+    if (t->vendor == CPU_VENDOR_AMD) {
+        // Shared with HWiNFO / LibreHardwareMonitor to serialize SMN index/data (0x60/0x64) pairs.
+        t->pci_mutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
+        if (!t->pci_mutex) {
+            t->pci_mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_PCI");
+        }
     }
 
     if (!try_connect(t)) {

@@ -17,7 +17,7 @@ void collector_sample(Collector *c, uint64_t now_ms, uint32_t mask, Metrics *out
     out->battery_pct = -1;
 
     if (mask & (METRIC_CPU | METRIC_RAM | METRIC_BAT)) {
-        sys_collect_sample(&c->sys, out);
+        sys_collect_sample(&c->sys, mask, out);
     } else {
         c->sys.has_prev = false;
     }
@@ -30,7 +30,7 @@ void collector_sample(Collector *c, uint64_t now_ms, uint32_t mask, Metrics *out
     }
 
     if (mask & (METRIC_GPU | METRIC_VRAM)) {
-        gpu_collect_sample(&c->gpu, out);
+        gpu_collect_sample(&c->gpu, mask, out);
     } else {
         c->gpu.has_prev_node = false;
     }

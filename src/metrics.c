@@ -96,6 +96,40 @@ uint8_t opacity_step_to_alpha(OpacityStep step) {
     return 204u;
 }
 
+OverlayPos calc_overlay_pos(int32_t left, int32_t top, int32_t right, int32_t bottom,
+                            int32_t win_w, int32_t win_h,
+                            int32_t margin_x, int32_t margin_y,
+                            AlignH align_h, AlignV align_v) {
+    int64_t area_w = (int64_t)right - (int64_t)left;
+    int64_t x = (int64_t)right - (int64_t)win_w - (int64_t)margin_x;
+    switch (align_h) {
+    case ALIGN_H_LEFT:
+        x = (int64_t)left + (int64_t)margin_x;
+        break;
+    case ALIGN_H_CENTER:
+        x = (int64_t)left + ((area_w > (int64_t)win_w) ? ((area_w - (int64_t)win_w) / 2) : 0);
+        break;
+    case ALIGN_H_RIGHT:
+        x = (int64_t)right - (int64_t)win_w - (int64_t)margin_x;
+        break;
+    }
+
+    int64_t y = (int64_t)top + (int64_t)margin_y;
+    switch (align_v) {
+    case ALIGN_V_TOP:
+        y = (int64_t)top + (int64_t)margin_y;
+        break;
+    case ALIGN_V_BOTTOM:
+        y = (int64_t)bottom - (int64_t)win_h - (int64_t)margin_y;
+        break;
+    }
+
+    if (x < (int64_t)left) x = (int64_t)left;
+    if (y < (int64_t)top)  y = (int64_t)top;
+    OverlayPos pos = { (int32_t)x, (int32_t)y };
+    return pos;
+}
+
 uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
                        uint64_t curr_idle, uint64_t curr_total) {
     if (curr_total <= prev_total) {

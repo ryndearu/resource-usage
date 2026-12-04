@@ -24,6 +24,22 @@ typedef enum {
     OPACITY_100 = 3
 } OpacityStep;
 
+typedef enum {
+    ALIGN_H_LEFT   = 0,
+    ALIGN_H_CENTER = 1,
+    ALIGN_H_RIGHT  = 2
+} AlignH;
+
+typedef enum {
+    ALIGN_V_TOP    = 0,
+    ALIGN_V_BOTTOM = 1
+} AlignV;
+
+typedef struct {
+    int32_t x;
+    int32_t y;
+} OverlayPos;
+
 typedef struct {
     uint8_t  cpu_pct;
     bool     show_cpu_temp; // false when non-elevated (omits CPU temp token instead of "--")
@@ -41,6 +57,10 @@ typedef struct {
 } Metrics;
 
 uint8_t opacity_step_to_alpha(OpacityStep step);
+OverlayPos calc_overlay_pos(int32_t left, int32_t top, int32_t right, int32_t bottom,
+                            int32_t win_w, int32_t win_h,
+                            int32_t margin_x, int32_t margin_y,
+                            AlignH align_h, AlignV align_v);
 uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
                        uint64_t curr_idle, uint64_t curr_total);
 int16_t decode_amd_smn_temp(uint32_t raw);

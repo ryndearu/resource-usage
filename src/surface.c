@@ -129,7 +129,8 @@ bool surface_rebuild(OverlaySurface *sf, UINT dpi, int min_w) {
 }
 
 void surface_present(OverlaySurface *sf, HWND hwnd,
-                     const wchar_t *text, size_t len, uint8_t alpha) {
+                     const wchar_t *text, size_t len,
+                     uint8_t alpha, AlignH align_h, AlignV align_v) {
     if (!sf->mem_dc || !sf->pixels || len == 0) {
         return;
     }
@@ -149,8 +150,11 @@ void surface_present(OverlaySurface *sf, HWND hwnd,
         }
     }
 
-    size_t pixel_bytes = (size_t)sf->dib_w * (size_t)sf->dib_h * sizeof(uint32_t);
-    memset(sf->pixels, 0, pixel_bytes);
+    // Only zero the active_w region read by composite_outlined_text and UpdateLayeredWindow.
+    size_t row_bytes = (size_t)active_w * sizeof(uint32_t);
+    for (int y = 0; y < sf->dib_h; ++y) {
+        memset(sf->pixels + (size_t)y * (size_t)sf->dib_w, 0, row_bytes);
+    }
     if (!TextOutW(sf->mem_dc, TEXT_PAD, TEXT_PAD, text, (int)len)) {
         return;
     }
@@ -160,23 +164,24 @@ void surface_present(OverlaySurface *sf, HWND hwnd,
     HMONITOR mon = MonitorFromPoint(zero, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi;
     mi.cbSize = sizeof(mi);
-    RECT mr = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    RECT area = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
     if (mon && GetMonitorInfoW(mon, &mi)) {
-        mr = mi.rcMonitor;
+        // rcWork matches rcMonitor on top/sides while keeping Bottom alignment above the taskbar.
+        area = mi.rcWork;
     }
 
     int margin_x = MulDiv(8, (int)sf->dpi, 96);
     int margin_y = MulDiv(4, (int)sf->dpi, 96);
-    POINT pt_dst = { mr.right - active_w - margin_x, mr.top + margin_y };
+    OverlayPos pos = calc_overlay_pos(
+        area.left, area.top, area.right, area.bottom,
+        active_w, sf->dib_h, margin_x, margin_y, align_h, align_v);
+    POINT pt_dst = { pos.x, pos.y };
     SIZE win_sz = { active_w, sf->dib_h };
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
 
-    HDC screen = GetDC(NULL);
-    if (!screen) {
-        return;
+    if (!IsWindowVisible(hwnd)) {
+        ShowWindow(hwnd, SW_SHOWNA);
     }
-    ShowWindow(hwnd, SW_SHOWNA);
-    UpdateLayeredWindow(hwnd, screen, &pt_dst, &win_sz,
+    UpdateLayeredWindow(hwnd, NULL, &pt_dst, &win_sz,
                         sf->mem_dc, &zero, 0, &bf, ULW_ALPHA);
-    ReleaseDC(NULL, screen);
 }

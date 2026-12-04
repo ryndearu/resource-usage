@@ -30,6 +30,32 @@ static void test_opacity_step(void) {
     }
 }
 
+static void test_overlay_pos(void) {
+    static const struct {
+        int32_t    l, t, r, b, w, h, mx, my;
+        AlignH     ah;
+        AlignV     av;
+        int32_t    want_x, want_y;
+    } cases[] = {
+        { 0, 0, 1920, 1040, 400, 20, 8, 4, ALIGN_H_LEFT,   ALIGN_V_TOP,    8,    4 },
+        { 0, 0, 1920, 1040, 400, 20, 8, 4, ALIGN_H_CENTER, ALIGN_V_TOP,    760,  4 },
+        { 0, 0, 1920, 1040, 400, 20, 8, 4, ALIGN_H_RIGHT,  ALIGN_V_TOP,    1512, 4 },
+        { 0, 0, 1920, 1040, 400, 20, 8, 4, ALIGN_H_LEFT,   ALIGN_V_BOTTOM, 8,    1016 },
+        { 0, 0, 1920, 1040, 400, 20, 8, 4, ALIGN_H_CENTER, ALIGN_V_BOTTOM, 760,  1016 },
+        { 0, 0, 1920, 1040, 400, 20, 8, 4, ALIGN_H_RIGHT,  ALIGN_V_BOTTOM, 1512, 1016 },
+        // Oversized window clamps to work-area origin rather than going negative/off-screen.
+        { 100, 50, 300, 100, 500, 80, 8, 4, ALIGN_H_RIGHT, ALIGN_V_BOTTOM, 100,  50 },
+        { 100, 50, 300, 100, 500, 80, 8, 4, ALIGN_H_CENTER, ALIGN_V_TOP,   100,  54 },
+    };
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
+        OverlayPos p = calc_overlay_pos(cases[i].l, cases[i].t, cases[i].r, cases[i].b,
+                                        cases[i].w, cases[i].h, cases[i].mx, cases[i].my,
+                                        cases[i].ah, cases[i].av);
+        CHECK(p.x == cases[i].want_x);
+        CHECK(p.y == cases[i].want_y);
+    }
+}
+
 static void test_usage_pct(void) {
     static const struct {
         uint64_t prev_idle, prev_total, curr_idle, curr_total;
@@ -168,6 +194,7 @@ static void test_composite_outlined_text(void) {
 
 int main(void) {
     test_opacity_step();
+    test_overlay_pos();
     test_usage_pct();
     test_amd_smn_temp();
     test_format_rate();

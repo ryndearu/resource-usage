@@ -85,7 +85,7 @@ static int32_t bytes_to_mb_clamped(uint64_t bytes) {
 }
 
 static bool discover_primary_gpu(GpuCollector *g) {
-    HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+    HMODULE dxgi = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!dxgi) {
         return false;
     }
@@ -122,7 +122,7 @@ static bool discover_primary_gpu(GpuCollector *g) {
 }
 
 static void init_pdh_vram_fallback(GpuCollector *g) {
-    HMODULE pdh = LoadLibraryW(L"pdh.dll");
+    HMODULE pdh = LoadLibraryExW(L"pdh.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!pdh) {
         return;
     }
@@ -215,7 +215,9 @@ void gpu_collect_init(GpuCollector *g) {
                     memcpy(&aperture, rb + 40, sizeof(aperture));
                     if (aperture == 0 && commit_limit > 0) {
                         g->ded_seg_ids[g->ded_seg_count++] = i;
-                        seg_total_bytes += commit_limit;
+                        seg_total_bytes = (seg_total_bytes > UINT64_MAX - commit_limit)
+                                              ? UINT64_MAX
+                                              : (seg_total_bytes + commit_limit);
                     }
                 }
             }
@@ -250,89 +252,94 @@ static int16_t read_gpu_temp(const GpuCollector *g) {
     return (c >= 1u && c <= 130u) ? (int16_t)c : -1;
 }
 
-void gpu_collect_sample(GpuCollector *g, Metrics *out) {
+void gpu_collect_sample(GpuCollector *g, uint32_t mask, Metrics *out) {
     if (!g->ready) {
         return;
     }
-    out->vram_total_mb = g->vram_total_mb;
-    out->gpu_temp_c = read_gpu_temp(g);
 
     LUID luid = { g->luid_low, g->luid_high };
     FnQueryStatistics query_stats = (FnQueryStatistics)g->fn_query_stats;
 
-    if (query_stats && g->node_count > 0 && g->qpc_freq > 0) {
-        LARGE_INTEGER now_li;
-        if (QueryPerformanceCounter(&now_li) && now_li.QuadPart >= 0) {
-            uint64_t now_qpc = (uint64_t)now_li.QuadPart;
-            uint64_t elapsed_100ns = 0;
-            if (g->has_prev_node && now_qpc > g->prev_qpc) {
-                uint64_t dt = now_qpc - g->prev_qpc;
-                uint64_t whole = dt / g->qpc_freq;
-                uint64_t rem = dt % g->qpc_freq;
-                if (whole <= UINT64_MAX / 10000000ull) {
-                    elapsed_100ns = whole * 10000000ull + (rem * 10000000ull) / g->qpc_freq;
-                }
-            }
-
-            uint64_t max_pct = 0;
-            bool any_ok = false;
-            for (uint32_t i = 0; i < g->node_count; ++i) {
-                KmtQueryStatistics qs;
-                memset(&qs, 0, sizeof(qs));
-                qs.type = D3DKMT_QS_NODE;
-                qs.adapter_luid = luid;
-                qs.query_id = i;
-                if (query_stats(&qs) == 0) {
-                    int64_t rt = 0;
-                    memcpy(&rt, qs.result_words, sizeof(rt));
-                    if (g->has_prev_node && elapsed_100ns > 0 && rt >= g->prev_node_rt[i]) {
-                        uint64_t delta = (uint64_t)(rt - g->prev_node_rt[i]);
-                        uint64_t pct = (delta >= elapsed_100ns)
-                                           ? 100ull
-                                           : (delta * 100ull + elapsed_100ns / 2ull) / elapsed_100ns;
-                        if (pct > max_pct) {
-                            max_pct = pct;
-                        }
-                        any_ok = true;
+    if (mask & METRIC_GPU) {
+        out->gpu_temp_c = read_gpu_temp(g);
+        if (query_stats && g->node_count > 0 && g->qpc_freq > 0) {
+            LARGE_INTEGER now_li;
+            if (QueryPerformanceCounter(&now_li) && now_li.QuadPart >= 0) {
+                uint64_t now_qpc = (uint64_t)now_li.QuadPart;
+                uint64_t elapsed_100ns = 0;
+                if (g->has_prev_node && now_qpc > g->prev_qpc) {
+                    uint64_t dt = now_qpc - g->prev_qpc;
+                    uint64_t whole = dt / g->qpc_freq;
+                    uint64_t rem = dt % g->qpc_freq;
+                    if (whole <= UINT64_MAX / 10000000ull) {
+                        elapsed_100ns = whole * 10000000ull + (rem * 10000000ull) / g->qpc_freq;
                     }
-                    g->prev_node_rt[i] = rt;
                 }
-            }
-            g->prev_qpc = now_qpc;
-            g->has_prev_node = true;
-            if (any_ok) {
-                out->gpu_pct = (max_pct > 100ull) ? 100 : (int16_t)max_pct;
+
+                uint8_t max_pct = 0;
+                bool any_ok = false;
+                for (uint32_t i = 0; i < g->node_count; ++i) {
+                    KmtQueryStatistics qs;
+                    memset(&qs, 0, sizeof(qs));
+                    qs.type = D3DKMT_QS_NODE;
+                    qs.adapter_luid = luid;
+                    qs.query_id = i;
+                    if (query_stats(&qs) == 0) {
+                        int64_t rt = 0;
+                        memcpy(&rt, qs.result_words, sizeof(rt));
+                        if (g->has_prev_node && elapsed_100ns > 0 && rt >= g->prev_node_rt[i]) {
+                            uint64_t delta = (uint64_t)(rt - g->prev_node_rt[i]);
+                            uint64_t idle = (delta >= elapsed_100ns) ? 0ull : (elapsed_100ns - delta);
+                            uint8_t pct = calc_usage_pct(0u, 0u, idle, elapsed_100ns);
+                            if (pct > max_pct) {
+                                max_pct = pct;
+                            }
+                            any_ok = true;
+                        }
+                        g->prev_node_rt[i] = rt;
+                    }
+                }
+                g->prev_qpc = now_qpc;
+                g->has_prev_node = true;
+                if (any_ok) {
+                    out->gpu_pct = (int16_t)max_pct;
+                }
             }
         }
+    } else {
+        g->has_prev_node = false;
     }
 
-    if (query_stats && g->ded_seg_count > 0) {
-        uint64_t resident = 0;
-        bool any_ok = false;
-        for (uint32_t i = 0; i < g->ded_seg_count; ++i) {
-            KmtQueryStatistics qs;
-            memset(&qs, 0, sizeof(qs));
-            qs.type = D3DKMT_QS_SEGMENT;
-            qs.adapter_luid = luid;
-            qs.query_id = g->ded_seg_ids[i];
-            if (query_stats(&qs) == 0) {
-                uint64_t bytes = 0;
-                memcpy(&bytes, (const uint8_t *)qs.result_words + 16, sizeof(bytes));
-                resident = (resident > UINT64_MAX - bytes) ? UINT64_MAX : (resident + bytes);
-                any_ok = true;
+    if (mask & METRIC_VRAM) {
+        out->vram_total_mb = g->vram_total_mb;
+        if (query_stats && g->ded_seg_count > 0) {
+            uint64_t resident = 0;
+            bool any_ok = false;
+            for (uint32_t i = 0; i < g->ded_seg_count; ++i) {
+                KmtQueryStatistics qs;
+                memset(&qs, 0, sizeof(qs));
+                qs.type = D3DKMT_QS_SEGMENT;
+                qs.adapter_luid = luid;
+                qs.query_id = g->ded_seg_ids[i];
+                if (query_stats(&qs) == 0) {
+                    uint64_t bytes = 0;
+                    memcpy(&bytes, (const uint8_t *)qs.result_words + 16, sizeof(bytes));
+                    resident = (resident > UINT64_MAX - bytes) ? UINT64_MAX : (resident + bytes);
+                    any_ok = true;
+                }
             }
-        }
-        if (any_ok) {
-            out->vram_used_mb = bytes_to_mb_clamped(resident);
-        }
-    } else if (g->pdh_query && g->pdh_vram_counter && g->fn_pdh_collect && g->fn_pdh_get) {
-        if (((FnPdhCollectQueryData)g->fn_pdh_collect)((HANDLE)g->pdh_query) == 0) {
-            PdhFmtCounterValue val;
-            memset(&val, 0, sizeof(val));
-            if (((FnPdhGetFormattedCounterValue)g->fn_pdh_get)(
-                    (HANDLE)g->pdh_vram_counter, PDH_FMT_LARGE, NULL, &val) == 0 &&
-                val.large_value >= 0) {
-                out->vram_used_mb = bytes_to_mb_clamped((uint64_t)val.large_value);
+            if (any_ok) {
+                out->vram_used_mb = bytes_to_mb_clamped(resident);
+            }
+        } else if (g->pdh_query && g->pdh_vram_counter && g->fn_pdh_collect && g->fn_pdh_get) {
+            if (((FnPdhCollectQueryData)g->fn_pdh_collect)((HANDLE)g->pdh_query) == 0) {
+                PdhFmtCounterValue val;
+                memset(&val, 0, sizeof(val));
+                if (((FnPdhGetFormattedCounterValue)g->fn_pdh_get)(
+                        (HANDLE)g->pdh_vram_counter, PDH_FMT_LARGE, NULL, &val) == 0 &&
+                    val.large_value >= 0) {
+                    out->vram_used_mb = bytes_to_mb_clamped((uint64_t)val.large_value);
+                }
             }
         }
     }

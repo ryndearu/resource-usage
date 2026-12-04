@@ -75,13 +75,13 @@ void collector_init(Collector *c);
 void collector_sample(Collector *c, uint64_t now_ms, uint32_t mask, Metrics *out);
 void collector_shutdown(Collector *c);
 
-void sys_collect_sample(SysCollector *s, Metrics *out);
+void sys_collect_sample(SysCollector *s, uint32_t mask, Metrics *out);
 void cpu_temp_init(CpuTempCollector *t);
 int16_t cpu_temp_read(CpuTempCollector *t);
 void cpu_temp_shutdown(CpuTempCollector *t);
 void net_collect_sample(NetCollector *n, uint64_t now_ms, Metrics *out);
 void gpu_collect_init(GpuCollector *g);
-void gpu_collect_sample(GpuCollector *g, Metrics *out);
+void gpu_collect_sample(GpuCollector *g, uint32_t mask, Metrics *out);
 void gpu_collect_shutdown(GpuCollector *g);
 
 #endif
