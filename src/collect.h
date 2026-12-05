@@ -7,6 +7,7 @@
 
 #define MAX_GPU_NODES    64
 #define MAX_GPU_SEGMENTS 32
+#define MAX_NET_NICS     16
 
 typedef void (*GenericFn)(void);
 
@@ -30,13 +31,21 @@ typedef struct {
     uint8_t   retry_countdown;
     bool      elevated;
     bool      active;
+    bool      initialized;
 } CpuTempCollector;
 
 typedef struct {
-    uint64_t prev_in;
-    uint64_t prev_out;
-    uint64_t prev_ms;
-    bool     has_prev;
+    void     *iphlp_mod;
+    GenericFn fn_get_if_table2;
+    GenericFn fn_get_if_entry2;
+    GenericFn fn_free_mib_table;
+    uint64_t  nic_luids[MAX_NET_NICS];
+    uint32_t  nic_count;
+    uint8_t   rescan_countdown;
+    bool      has_prev;
+    uint64_t  prev_in;
+    uint64_t  prev_out;
+    uint64_t  prev_ms;
 } NetCollector;
 
 typedef struct {
@@ -52,10 +61,7 @@ typedef struct {
     uint64_t  qpc_freq;
     bool      has_prev_node;
     bool      ready;
-    GenericFn fn_open_luid;
-    GenericFn fn_close_adapter;
-    GenericFn fn_query_info;
-    GenericFn fn_query_stats;
+    bool      initialized;
 } GpuCollector;
 
 typedef struct {
@@ -74,6 +80,7 @@ void cpu_temp_init(CpuTempCollector *t);
 int16_t cpu_temp_read(CpuTempCollector *t);
 void cpu_temp_shutdown(CpuTempCollector *t);
 void net_collect_sample(NetCollector *n, uint64_t now_ms, Metrics *out);
+void net_collect_shutdown(NetCollector *n);
 void gpu_collect_init(GpuCollector *g);
 void gpu_collect_sample(GpuCollector *g, uint32_t mask, Metrics *out);
 void gpu_collect_shutdown(GpuCollector *g);

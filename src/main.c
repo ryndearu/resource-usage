@@ -1,22 +1,18 @@
 #define WIN32_LEAN_AND_MEAN
 #include "overlay.h"
-#include <stdint.h>
 #include <windows.h>
 
-typedef void (*GenericFn)(void);
-typedef BOOL (WINAPI *FnSetProcessDpiAwarenessContext)(HANDLE);
+static void configure_process(void) {
+    HANDLE proc = GetCurrentProcess();
+    SetPriorityClass(proc, BELOW_NORMAL_PRIORITY_CLASS);
 
-static void enable_dpi_awareness(void) {
-    HMODULE u32 = GetModuleHandleW(L"user32.dll");
-    if (!u32) {
-        return;
-    }
-    FnSetProcessDpiAwarenessContext fn =
-        (FnSetProcessDpiAwarenessContext)(GenericFn)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
-    if (fn) {
-        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
-        fn((HANDLE)(intptr_t)-4);
-    }
+    PROCESS_POWER_THROTTLING_STATE pts;
+    pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    pts.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    SetProcessInformation(proc, ProcessPowerThrottling, &pts, sizeof(pts));
+
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
@@ -32,16 +28,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         return 0;
     }
 
-    enable_dpi_awareness();
+    configure_process();
     if (!overlay_create(inst)) {
         CloseHandle(mutex);
         return 1;
     }
 
+    // Reclaim cold startup pages once initial surface and collectors are primed.
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+
     MSG msg;
     BOOL ret;
     while ((ret = GetMessageW(&msg, NULL, 0, 0)) > 0) {
-        TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 

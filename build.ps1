@@ -50,21 +50,44 @@ if ($Test) {
     exit $LASTEXITCODE
 }
 
-$releaseArgs = $common + @(
-    '-Os', '-fno-asynchronous-unwind-tables',
-    '-ffunction-sections', '-fdata-sections',
-    '-municode',
-    '-Isrc',
+$objDir = 'build/obj'
+New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+
+$releaseFlags = $common + @(
+    '-Oz', '-fomit-frame-pointer', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+    '-ffunction-sections', '-fdata-sections', '-Isrc', '-c'
+)
+
+$sources = @(
     'src/main.c', 'src/metrics.c', 'src/text_alpha.c', 'src/config.c',
     'src/surface.c', 'src/overlay.c', 'src/tray.c',
     'src/collect.c', 'src/collect_sys.c', 'src/collect_cpu_temp.c',
-    'src/collect_net.c', 'src/collect_gpu.c',
-    '-o', 'build/resource-usage.exe',
-    '-Wl,--subsystem,windows,--gc-sections,-s',
-    '-luser32', '-lgdi32', '-lshell32', '-liphlpapi', '-ladvapi32'
+    'src/collect_net.c', 'src/collect_gpu.c'
 )
-& $zig.Source @releaseArgs
+
+$objs = @()
+foreach ($src in $sources) {
+    $obj = Join-Path $objDir (([IO.Path]::GetFileNameWithoutExtension($src)) + '.o')
+    & $zig.Source @($releaseFlags + @('-flto', $src, '-o', $obj))
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $objs += $obj
+}
+
+$crtObj = Join-Path $objDir 'crt_min.o'
+& $zig.Source @($releaseFlags + @('-fno-builtin', 'src/crt_min.c', '-o', $crtObj))
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$objs += $crtObj
+
+$linkArgs = @(
+    'cc', '-target', 'x86_64-windows-gnu', '-nostdlib', '-flto'
+) + $objs + @(
+    '-o', 'build/resource-usage.exe',
+    '-Wl,--subsystem,windows,--gc-sections,-s,-e,mainCRTStartup',
+    '-lkernel32', '-luser32', '-lgdi32', '-lshell32'
+)
+& $zig.Source @linkArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Remove-Item -Recurse -Force $objDir -ErrorAction SilentlyContinue
 
 if (Test-Path 'modules') {
     New-Item -ItemType Directory -Force -Path 'build/modules' | Out-Null

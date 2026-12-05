@@ -6,13 +6,11 @@
 #include "tray.h"
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
-#define OVERLAY_TIMER_ID 1u
-#define LINE_BUF_CAP     160
-
-typedef UINT (WINAPI *FnGetDpiForWindow)(HWND);
+#define OVERLAY_TIMER_ID           1u
+#define OVERLAY_TIMER_TOLERANCE_MS 250u
+#define LINE_BUF_CAP               160
 
 typedef struct {
     HWND           hwnd;
@@ -27,17 +25,8 @@ typedef struct {
 } OverlayState;
 
 static UINT query_window_dpi(HWND hwnd) {
-    HMODULE u32 = GetModuleHandleW(L"user32.dll");
-    if (u32) {
-        FnGetDpiForWindow fn = (FnGetDpiForWindow)(GenericFn)GetProcAddress(u32, "GetDpiForWindow");
-        if (fn) {
-            UINT d = fn(hwnd);
-            if (d >= 72u && d <= 480u) {
-                return d;
-            }
-        }
-    }
-    return 96u;
+    UINT d = GetDpiForWindow(hwnd);
+    return (d >= 72u && d <= 480u) ? d : 96u;
 }
 
 static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool force) {
@@ -48,7 +37,7 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
     if (clamped == 0) {
         st->last_len = 0;
         st->last_line[0] = L'\0';
-        ShowWindow(st->hwnd, SW_HIDE);
+        surface_hide(&st->surface, st->hwnd);
         return;
     }
     if (!force && clamped == st->last_len &&
@@ -78,30 +67,26 @@ static void toggle_visibility(OverlayState *st) {
     if (st->visible) {
         SetWindowPos(st->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if (!SetTimer(st->hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL)) {
+        if (!SetCoalescableTimer(st->hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS,
+                                 NULL, OVERLAY_TIMER_TOLERANCE_MS)) {
             st->visible = false;
-            ShowWindow(st->hwnd, SW_HIDE);
+            surface_hide(&st->surface, st->hwnd);
             return;
         }
         tick_update(st, true);
     } else {
         KillTimer(st->hwnd, OVERLAY_TIMER_ID);
-        ShowWindow(st->hwnd, SW_HIDE);
+        surface_hide(&st->surface, st->hwnd);
     }
 }
 
 static void handle_command(OverlayState *st, WORD id) {
-    static const struct {
-        WORD     id;
-        uint32_t flag;
-    } metric_cmds[] = {
-        { IDM_METRIC_CPU,  METRIC_CPU },
-        { IDM_METRIC_GPU,  METRIC_GPU },
-        { IDM_METRIC_RAM,  METRIC_RAM },
-        { IDM_METRIC_VRAM, METRIC_VRAM },
-        { IDM_METRIC_NET,  METRIC_NET },
-        { IDM_METRIC_BAT,  METRIC_BAT },
-    };
+    _Static_assert(IDM_METRIC_GPU == IDM_METRIC_CPU + 1 &&
+                   IDM_METRIC_RAM == IDM_METRIC_CPU + 2 &&
+                   IDM_METRIC_VRAM == IDM_METRIC_CPU + 3 &&
+                   IDM_METRIC_NET == IDM_METRIC_CPU + 4 &&
+                   IDM_METRIC_BAT == IDM_METRIC_CPU + 5,
+                   "metric menu IDs must be contiguous");
 
     if (id == IDM_TRAY_TOGGLE) {
         toggle_visibility(st);
@@ -111,15 +96,15 @@ static void handle_command(OverlayState *st, WORD id) {
         DestroyWindow(st->hwnd);
         return;
     }
-    for (size_t i = 0; i < sizeof(metric_cmds) / sizeof(metric_cmds[0]); ++i) {
-        if (id == metric_cmds[i].id) {
-            st->cfg.metric_mask ^= metric_cmds[i].flag;
-            config_save(st->config_path, &st->cfg);
-            if (st->visible) {
-                tick_update(st, true);
-            }
-            return;
+    if (id >= IDM_METRIC_CPU && id <= IDM_METRIC_BAT) {
+        st->cfg.metric_mask ^= 1u << (id - IDM_METRIC_CPU);
+        config_save(st->config_path, &st->cfg);
+        if (st->visible) {
+            tick_update(st, true);
+        } else if ((st->cfg.metric_mask & METRIC_NET) == 0) {
+            net_collect_shutdown(&st->collector.net);
         }
+        return;
     }
     if (id >= IDM_OPACITY_70 && id <= IDM_OPACITY_100) {
         st->cfg.opacity = (OpacityStep)(id - IDM_OPACITY_70);
@@ -132,7 +117,9 @@ static void handle_command(OverlayState *st, WORD id) {
     }
     config_save(st->config_path, &st->cfg);
     if (st->visible && st->last_len > 0) {
-        render_line(st, st->last_line, st->last_len, true);
+        surface_reposition(&st->surface, st->hwnd,
+                           opacity_step_to_alpha(st->cfg.opacity),
+                           st->cfg.align_h, st->cfg.align_v);
     }
 }
 
@@ -175,9 +162,14 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
         if (st && st->visible && (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA)) {
+            surface_refresh_work_area(&st->surface);
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            render_line(st, st->last_line, st->last_len, true);
+            if (st->last_len > 0) {
+                surface_reposition(&st->surface, st->hwnd,
+                                   opacity_step_to_alpha(st->cfg.opacity),
+                                   st->cfg.align_h, st->cfg.align_v);
+            }
         }
         return 0;
 
@@ -188,7 +180,10 @@ static LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             collector_shutdown(&st->collector);
             surface_release(&st->surface);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            free(st);
+            HANDLE heap = GetProcessHeap();
+            if (heap) {
+                HeapFree(heap, 0, st);
+            }
         }
         PostQuitMessage(0);
         return 0;
@@ -219,7 +214,10 @@ HWND overlay_create(HINSTANCE inst) {
         return NULL;
     }
 
-    OverlayState *st = (OverlayState *)calloc(1, sizeof(OverlayState));
+    HANDLE heap = GetProcessHeap();
+    OverlayState *st = heap
+                           ? (OverlayState *)HeapAlloc(heap, HEAP_ZERO_MEMORY, sizeof(OverlayState))
+                           : NULL;
     if (!st) {
         DestroyWindow(hwnd);
         return NULL;
@@ -238,12 +236,10 @@ HWND overlay_create(HINSTANCE inst) {
     collector_init(&st->collector);
     tray_init(&st->tray, hwnd);
 
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
-    // Prime baseline deltas immediately; first timer tick supplies live rate deltas.
+    // Prime baseline deltas immediately; coalesced 250ms tolerance lets the OS batch wakeups.
     tick_update(st, true);
-    if (!SetTimer(hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS, NULL)) {
+    if (!SetCoalescableTimer(hwnd, OVERLAY_TIMER_ID, OVERLAY_POLL_MS,
+                             NULL, OVERLAY_TIMER_TOLERANCE_MS)) {
         DestroyWindow(hwnd);
         return NULL;
     }

@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <windows.h>
 
+#define MAX_SURFACE_W 3584
+
 typedef struct {
     HDC       mem_dc;
     HBITMAP   dib;
@@ -15,14 +17,23 @@ typedef struct {
     HFONT     font;
     HFONT     old_font;
     uint32_t *pixels;
-    uint8_t  *scratch;
     int       dib_w;
     int       dib_h;
+    int       active_w;
+    int       margin_x;
+    int       margin_y;
     UINT      dpi;
+    RECT      work_area;
+    bool      shown;
+    uint8_t   row_buf[MAX_SURFACE_W];
 } OverlaySurface;
 
 void surface_release(OverlaySurface *sf);
+void surface_refresh_work_area(OverlaySurface *sf);
+void surface_hide(OverlaySurface *sf, HWND hwnd);
 bool surface_rebuild(OverlaySurface *sf, UINT dpi, int min_w);
+void surface_reposition(OverlaySurface *sf, HWND hwnd,
+                        uint8_t alpha, AlignH align_h, AlignV align_v);
 void surface_present(OverlaySurface *sf, HWND hwnd,
                      const wchar_t *text, size_t len,
                      uint8_t alpha, AlignH align_h, AlignV align_v);

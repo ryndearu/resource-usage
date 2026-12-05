@@ -3,9 +3,9 @@
 
 #include <stdint.h>
 
-// Converts grayscale white text on a zeroed BGRA buffer into premultiplied white glyphs
-// with a 1px dark outline so text remains legible on both light and dark backgrounds.
-void composite_outlined_text(uint32_t *pixels, uint8_t *scratch,
+// Converts ClearType/grayscale white text on a zeroed BGRA buffer into premultiplied white glyphs
+// with a 1px dark rim and drop shadow. row_buf must hold at least min(active_w, stride) bytes.
+void composite_outlined_text(uint32_t *pixels, uint8_t *row_buf,
                              int stride, int active_w, int h);
 
 #endif

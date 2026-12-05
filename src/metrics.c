@@ -4,6 +4,7 @@ typedef struct {
     wchar_t *buf;
     size_t   cap;
     size_t   len;
+    bool     any;
 } WBuf;
 
 static void wbuf_ch(WBuf *b, wchar_t c) {
@@ -18,8 +19,17 @@ static void wbuf_str(WBuf *b, const wchar_t *s) {
     }
 }
 
-static void wbuf_u64(WBuf *b, uint64_t v) {
-    wchar_t tmp[24];
+static void wbuf_begin_section(WBuf *b, const wchar_t *label) {
+    if (b->any) {
+        wbuf_str(b, L" | ");
+    } else {
+        b->any = true;
+    }
+    wbuf_str(b, label);
+}
+
+static void wbuf_u32(WBuf *b, uint32_t v) {
+    wchar_t tmp[12];
     size_t n = 0;
     do {
         tmp[n++] = (wchar_t)(L'0' + (v % 10u));
@@ -31,36 +41,39 @@ static void wbuf_u64(WBuf *b, uint64_t v) {
 }
 
 static void wbuf_gb(WBuf *b, uint32_t mb) {
-    uint64_t tenths = ((uint64_t)mb * 10u + 512u) / 1024u;
-    wbuf_u64(b, tenths / 10u);
+    // Max ((UINT32_MAX * 10 + 512) >> 10) = 41,943,040, which always fits in uint32_t.
+    uint32_t tenths = (uint32_t)(((uint64_t)mb * 10u + 512u) >> 10);
+    wbuf_u32(b, tenths / 10u);
     wbuf_ch(b, L'.');
-    wbuf_u64(b, tenths % 10u);
+    wbuf_u32(b, tenths % 10u);
+}
+
+static void wbuf_gb_pair(WBuf *b, uint32_t used_mb, uint32_t total_mb) {
+    wbuf_gb(b, used_mb);
+    wbuf_ch(b, L'/');
+    wbuf_gb(b, total_mb);
+    wbuf_ch(b, L'G');
 }
 
 static void wbuf_temp(WBuf *b, int16_t temp_c) {
     if (temp_c >= 0) {
-        wbuf_u64(b, (uint64_t)temp_c);
+        wbuf_u32(b, (uint32_t)temp_c);
     } else {
         wbuf_str(b, L"--");
     }
     wbuf_ch(b, 0x00B0);
 }
 
-static const uint64_t k_rate_unit[3] = {
-    1024ull,
-    1024ull * 1024ull,
-    1024ull * 1024ull * 1024ull,
-};
-
 static size_t rate_unit_for(uint64_t bps) {
     // Promote whenever rounding at 1 decimal reaches 100.0 so a synced down/up pair never splits units.
     for (size_t u = 0; u < 2; ++u) {
-        uint64_t div = k_rate_unit[u];
-        uint64_t whole = bps / div;
+        unsigned shift = (unsigned)((u + 1u) * 10u);
+        uint64_t whole = bps >> shift;
         if (whole < 99ull) {
             return u;
         }
-        if (whole == 99ull && ((bps % div) * 10ull + div / 2ull) / div < 10ull) {
+        uint64_t mask = (1ull << shift) - 1ull;
+        if (whole == 99ull && (((bps & mask) * 10ull + (1ull << (shift - 1u))) >> shift) < 10ull) {
             return u;
         }
     }
@@ -70,50 +83,49 @@ static size_t rate_unit_for(uint64_t bps) {
 static void wbuf_rate_unit(WBuf *b, uint64_t bps, size_t u) {
     // Fixed 5 monospace chars (D.DDu or DD.Du) prevents network spikes from shifting the line.
     static const wchar_t k_suffix[3] = { L'K', L'M', L'G' };
-    uint64_t div = k_rate_unit[u];
-    uint64_t whole = bps / div;
-    uint64_t rem = bps % div;
+    unsigned shift = (unsigned)((u + 1u) * 10u);
+    uint64_t whole = bps >> shift;
+    uint64_t rem = bps & ((1ull << shift) - 1ull);
+    uint64_t half = 1ull << (shift - 1u);
+    wchar_t tmp[6];
 
     if (whole < 10ull) {
-        uint64_t hundredths = (rem * 100ull + div / 2ull) / div;
+        uint64_t hundredths = (rem * 100ull + half) >> shift;
         if (hundredths >= 100ull) {
             whole += 1ull;
             hundredths = 0ull;
-            if (whole == 10ull) {
-                wbuf_str(b, L"10.0");
-                wbuf_ch(b, k_suffix[u]);
-                return;
-            }
         }
-        wbuf_u64(b, whole);
-        wbuf_ch(b, L'.');
-        wbuf_ch(b, (wchar_t)(L'0' + (hundredths / 10ull)));
-        wbuf_ch(b, (wchar_t)(L'0' + (hundredths % 10ull)));
-        wbuf_ch(b, k_suffix[u]);
-        return;
-    }
-
-    uint64_t tenths = (rem * 10ull + div / 2ull) / div;
-    if (tenths >= 10ull) {
-        whole += 1ull;
-        tenths = 0ull;
-    }
-    if (whole >= 100ull) {
-        whole = 99ull;
-        tenths = 9ull;
-    }
-    wbuf_u64(b, whole);
-    wbuf_ch(b, L'.');
-    wbuf_u64(b, tenths);
-    wbuf_ch(b, k_suffix[u]);
-}
-
-static void wbuf_sep(WBuf *b, bool *any) {
-    if (*any) {
-        wbuf_str(b, L" | ");
+        if (whole < 10ull) {
+            tmp[0] = (wchar_t)(L'0' + whole);
+            tmp[1] = L'.';
+            tmp[2] = (wchar_t)(L'0' + (hundredths / 10ull));
+            tmp[3] = (wchar_t)(L'0' + (hundredths % 10ull));
+        } else {
+            // Rounded up from 9.995+ to 10.0.
+            tmp[0] = L'1';
+            tmp[1] = L'0';
+            tmp[2] = L'.';
+            tmp[3] = L'0';
+        }
     } else {
-        *any = true;
+        uint64_t tenths = (rem * 10ull + half) >> shift;
+        if (tenths >= 10ull) {
+            whole += 1ull;
+            tenths = 0ull;
+        }
+        if (whole >= 100ull) {
+            whole = 99ull;
+            tenths = 9ull;
+        }
+        tmp[0] = (wchar_t)(L'0' + (whole / 10ull));
+        tmp[1] = (wchar_t)(L'0' + (whole % 10ull));
+        tmp[2] = L'.';
+        tmp[3] = (wchar_t)(L'0' + tenths);
     }
+
+    tmp[4] = k_suffix[u];
+    tmp[5] = L'\0';
+    wbuf_str(b, tmp);
 }
 
 uint8_t opacity_step_to_alpha(OpacityStep step) {
@@ -200,7 +212,7 @@ void format_rate_w(uint64_t bytes_per_sec, wchar_t *out, size_t cap) {
     if (cap == 0) {
         return;
     }
-    WBuf b = { out, cap, 0 };
+    WBuf b = { out, cap, 0, false };
     wbuf_rate_unit(&b, bytes_per_sec, rate_unit_for(bytes_per_sec));
     b.buf[b.len] = L'\0';
 }
@@ -209,13 +221,11 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
     if (cap == 0) {
         return 0;
     }
-    WBuf b = { out, cap, 0 };
-    bool any = false;
+    WBuf b = { out, cap, 0, false };
 
     if (mask & METRIC_CPU) {
-        wbuf_sep(&b, &any);
-        wbuf_str(&b, L"CPU ");
-        wbuf_u64(&b, m->cpu_pct);
+        wbuf_begin_section(&b, L"CPU ");
+        wbuf_u32(&b, m->cpu_pct);
         wbuf_ch(&b, L'%');
         if (m->show_cpu_temp) {
             wbuf_ch(&b, L' ');
@@ -224,10 +234,9 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
     }
 
     if (mask & METRIC_GPU) {
-        wbuf_sep(&b, &any);
-        wbuf_str(&b, L"GPU ");
+        wbuf_begin_section(&b, L"GPU ");
         if (m->gpu_pct >= 0) {
-            wbuf_u64(&b, (uint64_t)m->gpu_pct);
+            wbuf_u32(&b, (uint32_t)m->gpu_pct);
             wbuf_ch(&b, L'%');
         } else {
             wbuf_str(&b, L"--%");
@@ -237,22 +246,14 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
     }
 
     if (mask & METRIC_RAM) {
-        wbuf_sep(&b, &any);
-        wbuf_str(&b, L"RAM ");
-        wbuf_gb(&b, m->ram_used_mb);
-        wbuf_ch(&b, L'/');
-        wbuf_gb(&b, m->ram_total_mb);
-        wbuf_ch(&b, L'G');
+        wbuf_begin_section(&b, L"RAM ");
+        wbuf_gb_pair(&b, m->ram_used_mb, m->ram_total_mb);
     }
 
     if (mask & METRIC_VRAM) {
-        wbuf_sep(&b, &any);
-        wbuf_str(&b, L"VRAM ");
+        wbuf_begin_section(&b, L"VRAM ");
         if (m->vram_used_mb >= 0 && m->vram_total_mb > 0) {
-            wbuf_gb(&b, (uint32_t)m->vram_used_mb);
-            wbuf_ch(&b, L'/');
-            wbuf_gb(&b, (uint32_t)m->vram_total_mb);
-            wbuf_ch(&b, L'G');
+            wbuf_gb_pair(&b, (uint32_t)m->vram_used_mb, (uint32_t)m->vram_total_mb);
         } else {
             wbuf_str(&b, L"--");
         }
@@ -261,18 +262,15 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
     if (mask & METRIC_NET) {
         uint64_t peak = (m->net_down_bps > m->net_up_bps) ? m->net_down_bps : m->net_up_bps;
         size_t u = rate_unit_for(peak);
-        wbuf_sep(&b, &any);
-        wbuf_ch(&b, 0x2193);
+        wbuf_begin_section(&b, L"\x2193");
         wbuf_rate_unit(&b, m->net_down_bps, u);
-        wbuf_ch(&b, L' ');
-        wbuf_ch(&b, 0x2191);
+        wbuf_str(&b, L" \x2191");
         wbuf_rate_unit(&b, m->net_up_bps, u);
     }
 
     if ((mask & METRIC_BAT) && m->battery_pct >= 0) {
-        wbuf_sep(&b, &any);
-        wbuf_str(&b, L"BAT ");
-        wbuf_u64(&b, (uint64_t)m->battery_pct);
+        wbuf_begin_section(&b, L"BAT ");
+        wbuf_u32(&b, (uint32_t)m->battery_pct);
         wbuf_ch(&b, L'%');
         if (m->ac_plugged) {
             wbuf_ch(&b, L'+');

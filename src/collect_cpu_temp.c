@@ -1,6 +1,5 @@
 #define WIN32_LEAN_AND_MEAN
 #include "collect.h"
-#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 #include <winioctl.h>
@@ -26,6 +25,9 @@ typedef struct {
 
 _Static_assert(sizeof(PawnIoExec1) == 40, "PawnIO IOCTL_PIO_EXECUTE_FN 1-arg layout mismatch");
 
+typedef BOOL (WINAPI *FnOpenProcessToken)(HANDLE, DWORD, PHANDLE);
+typedef BOOL (WINAPI *FnGetTokenInformation)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID, DWORD, PDWORD);
+
 static CpuVendor detect_cpu_vendor(void) {
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
 #ifdef _MSC_VER
@@ -38,6 +40,7 @@ static CpuVendor detect_cpu_vendor(void) {
     __get_cpuid(0, &eax, &ebx, &ecx, &edx);
 #endif
     (void)eax;
+    // CPUID leaf 0 vendor strings: "AuthenticAMD" and "GenuineIntel".
     if (ebx == 0x68747541u && edx == 0x69746E65u && ecx == 0x444D4163u) {
         return CPU_VENDOR_AMD;
     }
@@ -72,8 +75,12 @@ static bool join_path(wchar_t *dst, size_t cap, const wchar_t *dir, const wchar_
     return true;
 }
 
-static bool file_exists(const wchar_t *path) {
-    DWORD attr = GetFileAttributesW(path);
+static bool try_mod_file(const wchar_t *dir, const wchar_t *mod_name,
+                         wchar_t *out, size_t cap) {
+    if (!join_path(out, cap, dir, mod_name)) {
+        return false;
+    }
+    DWORD attr = GetFileAttributesW(out);
     return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
 }
 
@@ -82,7 +89,7 @@ static bool resolve_module_path(const wchar_t *mod_name, wchar_t *out, size_t ca
     wchar_t sub[MAX_PATH];
 
     DWORD n = GetEnvironmentVariableW(L"PAWNIO_MODULES_DIR", dir, MAX_PATH);
-    if (n > 0 && n < MAX_PATH && join_path(out, cap, dir, mod_name) && file_exists(out)) {
+    if (n > 0 && n < MAX_PATH && try_mod_file(dir, mod_name, out, cap)) {
         return true;
     }
 
@@ -94,25 +101,23 @@ static bool resolve_module_path(const wchar_t *mod_name, wchar_t *out, size_t ca
                 break;
             }
         }
-        static const wchar_t *const k_rel[] = { L"modules", L"", L"..\\modules" };
-        for (size_t i = 0; i < sizeof(k_rel) / sizeof(k_rel[0]); ++i) {
+        // Inline subdirectory array avoids pointer tables in .rdata (keeps PE .reloc empty).
+        static const wchar_t k_rel_dirs[3][12] = { L"modules", L"", L"..\\modules" };
+        for (size_t i = 0; i < sizeof(k_rel_dirs) / sizeof(k_rel_dirs[0]); ++i) {
             const wchar_t *base = dir;
-            if (k_rel[i][0] != L'\0') {
-                if (!join_path(sub, MAX_PATH, dir, k_rel[i])) {
+            if (k_rel_dirs[i][0] != L'\0') {
+                if (!join_path(sub, MAX_PATH, dir, k_rel_dirs[i])) {
                     continue;
                 }
                 base = sub;
             }
-            if (join_path(out, cap, base, mod_name) && file_exists(out)) {
+            if (try_mod_file(base, mod_name, out, cap)) {
                 return true;
             }
         }
     }
 
-    if (join_path(out, cap, L"C:\\Program Files\\PawnIO\\modules", mod_name) && file_exists(out)) {
-        return true;
-    }
-    return false;
+    return try_mod_file(L"C:\\Program Files\\PawnIO\\modules", mod_name, out, cap);
 }
 
 static HANDLE open_pawnio_device(void) {
@@ -136,7 +141,8 @@ static bool load_signed_module(HANDLE dev, const wchar_t *path) {
     }
 
     DWORD len = (DWORD)sz.QuadPart;
-    uint8_t *buf = (uint8_t *)malloc(len);
+    HANDLE heap = GetProcessHeap();
+    uint8_t *buf = heap ? (uint8_t *)HeapAlloc(heap, 0, len) : NULL;
     if (!buf) {
         CloseHandle(f);
         return false;
@@ -152,18 +158,16 @@ static bool load_signed_module(HANDLE dev, const wchar_t *path) {
         ok = DeviceIoControl(dev, IOCTL_PIO_LOAD_BINARY, buf, len,
                              NULL, 0, &ret, NULL) != FALSE;
     }
-    free(buf);
+    HeapFree(heap, 0, buf);
     return ok;
 }
 
 static bool pawnio_exec1(HANDLE dev, const char *fn_name, uint64_t arg0, uint64_t *out) {
-    size_t nlen = strlen(fn_name);
-    if (nlen >= PAWNIO_FN_NAME_LEN) {
-        return false;
-    }
     PawnIoExec1 req;
     memset(&req, 0, sizeof(req));
-    memcpy(req.fn, fn_name, nlen);
+    for (size_t i = 0; fn_name[i] && i + 1 < PAWNIO_FN_NAME_LEN; ++i) {
+        req.fn[i] = fn_name[i];
+    }
     req.arg0 = arg0;
 
     DWORD ret = 0;
@@ -186,15 +190,13 @@ static bool try_connect(CpuTempCollector *t) {
     if (!mod_name) {
         return false;
     }
-    wchar_t mod_path[MAX_PATH];
-    if (!resolve_module_path(mod_name, mod_path, MAX_PATH)) {
-        return false;
-    }
+    // Check driver availability before probing module paths on disk.
     HANDLE dev = open_pawnio_device();
     if (dev == INVALID_HANDLE_VALUE) {
         return false;
     }
-    if (!load_signed_module(dev, mod_path)) {
+    wchar_t mod_path[MAX_PATH];
+    if (!resolve_module_path(mod_name, mod_path, MAX_PATH) || !load_signed_module(dev, mod_path)) {
         CloseHandle(dev);
         return false;
     }
@@ -216,19 +218,28 @@ static bool try_connect(CpuTempCollector *t) {
 }
 
 static bool is_process_elevated(void) {
+    HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+    if (!kb) {
+        return false;
+    }
+    FnOpenProcessToken open_tok =
+        (FnOpenProcessToken)(GenericFn)GetProcAddress(kb, "OpenProcessToken");
+    FnGetTokenInformation get_info =
+        (FnGetTokenInformation)(GenericFn)GetProcAddress(kb, "GetTokenInformation");
     HANDLE tok = NULL;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+    if (!open_tok || !get_info || !open_tok(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
         return false;
     }
     TOKEN_ELEVATION elev;
     DWORD len = 0;
-    bool elevated = GetTokenInformation(tok, TokenElevation, &elev, sizeof(elev), &len) != FALSE &&
+    bool elevated = get_info(tok, TokenElevation, &elev, sizeof(elev), &len) != FALSE &&
                     elev.TokenIsElevated != 0;
     CloseHandle(tok);
     return elevated;
 }
 
 void cpu_temp_init(CpuTempCollector *t) {
+    t->initialized = true;
     t->vendor = detect_cpu_vendor();
     t->intel_tj_max = 100;
     t->retry_countdown = 0;

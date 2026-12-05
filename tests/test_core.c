@@ -185,11 +185,11 @@ static void test_format_overlay_line(void) {
 
 static void test_composite_outlined_text(void) {
     uint32_t pixels[5 * 5];
-    uint8_t scratch[5 * 5];
+    uint8_t row_buf[5];
     memset(pixels, 0, sizeof(pixels));
     pixels[2 * 5 + 2] = 0x00FFFFFFu;
 
-    composite_outlined_text(pixels, scratch, 5, 5, 5);
+    composite_outlined_text(pixels, row_buf, 5, 5, 5);
 
     CHECK(pixels[2 * 5 + 2] == 0xFFFFFFFFu);
     // Orthogonal neighbor gets subtle outline; bottom-right gets drop shadow; top-left diagonal stays clear.
@@ -203,15 +203,25 @@ static void test_composite_outlined_text(void) {
     CHECK(pixels[0] == 0u);
     CHECK(pixels[4 * 5 + 4] == 0u);
 
+    // Corner + adjacent grayscale pixels verify 1-row rolling state matches full-buffer neighbors.
+    memset(pixels, 0, sizeof(pixels));
+    pixels[0 * 5 + 0] = 0x00808080u;
+    pixels[0 * 5 + 1] = 0x00FFFFFFu;
+    pixels[1 * 5 + 0] = 0x00404040u;
+    composite_outlined_text(pixels, row_buf, 5, 5, 5);
+    CHECK(pixels[0 * 5 + 1] == 0xFFFFFFFFu);
+    CHECK((pixels[1 * 5 + 2] >> 24) == 214u); // drop shadow of (1, 0) = 255
+    CHECK((pixels[1 * 5 + 1] >> 24) == 129u); // max(ortho=255->129, drop=128->107)
+
     // Invalid dimensions and NULL buffers must be no-ops; active_w > stride clamps cleanly.
-    composite_outlined_text(NULL, scratch, 5, 5, 5);
+    composite_outlined_text(NULL, row_buf, 5, 5, 5);
     composite_outlined_text(pixels, NULL, 5, 5, 5);
-    composite_outlined_text(pixels, scratch, 0, 5, 5);
-    composite_outlined_text(pixels, scratch, 5, -1, 5);
-    composite_outlined_text(pixels, scratch, 5, 5, 0);
+    composite_outlined_text(pixels, row_buf, 0, 5, 5);
+    composite_outlined_text(pixels, row_buf, 5, -1, 5);
+    composite_outlined_text(pixels, row_buf, 5, 5, 0);
     memset(pixels, 0, sizeof(pixels));
     pixels[2 * 5 + 2] = 0x00FFFFFFu;
-    composite_outlined_text(pixels, scratch, 5, 10, 5);
+    composite_outlined_text(pixels, row_buf, 5, 10, 5);
     CHECK(pixels[2 * 5 + 2] == 0xFFFFFFFFu);
 }
 
