@@ -1,0 +1,9 @@
+build/
+build-san/
+.agents/
+*.exe
+*.pdb
+*.obj
+*.o
+*.lib
+*.tmp
