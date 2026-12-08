@@ -11,13 +11,13 @@ typedef NETIO_STATUS (NETIOAPI_API_ *FnGetIfTable2)(PMIB_IF_TABLE2 *);
 typedef NETIO_STATUS (NETIOAPI_API_ *FnGetIfEntry2)(PMIB_IF_ROW2);
 typedef VOID         (NETIOAPI_API_ *FnFreeMibTable)(PVOID);
 
+static uint64_t sat_add(uint64_t a, uint64_t b) {
+    return (a > UINT64_MAX - b) ? UINT64_MAX : (a + b);
+}
+
 static uint64_t bytes_per_sec(uint64_t delta_bytes, uint64_t dt_ms) {
     // Split division avoids uint64_t overflow on very large multi-GiB counter deltas.
     return (delta_bytes / dt_ms) * 1000ull + ((delta_bytes % dt_ms) * 1000ull) / dt_ms;
-}
-
-static uint64_t sat_add(uint64_t a, uint64_t b) {
-    return (a > UINT64_MAX - b) ? UINT64_MAX : (a + b);
 }
 
 static bool ensure_iphlp_loaded(NetCollector *n) {
@@ -43,48 +43,40 @@ static bool ensure_iphlp_loaded(NetCollector *n) {
     return true;
 }
 
-static bool is_physical_nic(const MIB_IF_ROW2 *row) {
-    if (row->Type == IF_TYPE_SOFTWARE_LOOPBACK || row->Type == IF_TYPE_TUNNEL) {
-        return false;
-    }
-    // HardwareInterface && !FilterInterface matches physical NICs without double-counting NDIS filters or VPN layers.
-    return row->InterfaceAndOperStatusFlags.HardwareInterface &&
-           !row->InterfaceAndOperStatusFlags.FilterInterface;
-}
-
 static bool scan_table_and_sum(NetCollector *n, uint64_t *out_in, uint64_t *out_out) {
     PMIB_IF_TABLE2 table = NULL;
     if (((FnGetIfTable2)n->fn_get_if_table2)(&table) != NO_ERROR || !table) {
         return false;
     }
-    uint64_t in_bytes = 0;
-    uint64_t out_bytes = 0;
+    uint64_t in_b = 0, out_b = 0;
     uint32_t count = 0;
     for (ULONG i = 0; i < table->NumEntries; ++i) {
         const MIB_IF_ROW2 *row = &table->Table[i];
-        if (!is_physical_nic(row)) {
+        // HardwareInterface && !FilterInterface matches physical NICs without NDIS/VPN double-counting.
+        if (row->Type == IF_TYPE_SOFTWARE_LOOPBACK || row->Type == IF_TYPE_TUNNEL ||
+            !row->InterfaceAndOperStatusFlags.HardwareInterface ||
+            row->InterfaceAndOperStatusFlags.FilterInterface) {
             continue;
         }
         if (count < MAX_NET_NICS) {
             n->nic_luids[count++] = row->InterfaceLuid.Value;
         }
         if (row->OperStatus == IfOperStatusUp) {
-            in_bytes = sat_add(in_bytes, row->InOctets);
-            out_bytes = sat_add(out_bytes, row->OutOctets);
+            in_b = sat_add(in_b, row->InOctets);
+            out_b = sat_add(out_b, row->OutOctets);
         }
     }
     ((FnFreeMibTable)n->fn_free_mib_table)(table);
     n->nic_count = count;
     n->rescan_countdown = NET_RESCAN_TICKS;
-    *out_in = in_bytes;
-    *out_out = out_bytes;
+    *out_in = in_b;
+    *out_out = out_b;
     return true;
 }
 
 static bool poll_cached_nics(NetCollector *n, uint64_t *out_in, uint64_t *out_out) {
     FnGetIfEntry2 get_entry = (FnGetIfEntry2)n->fn_get_if_entry2;
-    uint64_t in_bytes = 0;
-    uint64_t out_bytes = 0;
+    uint64_t in_b = 0, out_b = 0;
     MIB_IF_ROW2 row;
     for (uint32_t i = 0; i < n->nic_count; ++i) {
         memset(&row, 0, sizeof(row));
@@ -93,12 +85,12 @@ static bool poll_cached_nics(NetCollector *n, uint64_t *out_in, uint64_t *out_ou
             return false;
         }
         if (row.OperStatus == IfOperStatusUp) {
-            in_bytes = sat_add(in_bytes, row.InOctets);
-            out_bytes = sat_add(out_bytes, row.OutOctets);
+            in_b = sat_add(in_b, row.InOctets);
+            out_b = sat_add(out_b, row.OutOctets);
         }
     }
-    *out_in = in_bytes;
-    *out_out = out_bytes;
+    *out_in = in_b;
+    *out_out = out_b;
     return true;
 }
 
@@ -106,28 +98,22 @@ void net_collect_sample(NetCollector *n, uint64_t now_ms, Metrics *out) {
     if (!ensure_iphlp_loaded(n)) {
         return;
     }
-
-    uint64_t in_bytes = 0;
-    uint64_t out_bytes = 0;
+    uint64_t in_b = 0, out_b = 0;
     bool ok = false;
     if (n->rescan_countdown > 0) {
         --n->rescan_countdown;
-        ok = poll_cached_nics(n, &in_bytes, &out_bytes);
+        ok = poll_cached_nics(n, &in_b, &out_b);
     }
-    if (!ok && !scan_table_and_sum(n, &in_bytes, &out_bytes)) {
+    if (!ok && !scan_table_and_sum(n, &in_b, &out_b)) {
         return;
     }
-
     if (n->has_prev && now_ms > n->prev_ms) {
         uint64_t dt = now_ms - n->prev_ms;
-        uint64_t d_in = (in_bytes >= n->prev_in) ? (in_bytes - n->prev_in) : 0;
-        uint64_t d_out = (out_bytes >= n->prev_out) ? (out_bytes - n->prev_out) : 0;
-        out->net_down_bps = bytes_per_sec(d_in, dt);
-        out->net_up_bps = bytes_per_sec(d_out, dt);
+        out->net_down_bps = bytes_per_sec((in_b >= n->prev_in) ? (in_b - n->prev_in) : 0, dt);
+        out->net_up_bps = bytes_per_sec((out_b >= n->prev_out) ? (out_b - n->prev_out) : 0, dt);
     }
-
-    n->prev_in = in_bytes;
-    n->prev_out = out_bytes;
+    n->prev_in = in_b;
+    n->prev_out = out_b;
     n->prev_ms = now_ms;
     n->has_prev = true;
 }

@@ -1,14 +1,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include "collect.h"
+#include "config.h"
+#include <intrin.h>
 #include <string.h>
 #include <windows.h>
 #include <winioctl.h>
-
-#ifdef _MSC_VER
-#include <intrin.h>
-#else
-#include <cpuid.h>
-#endif
 
 // Upstream PawnIO ABI (namazso/PawnIO PawnIO/include/pawnio_um.h).
 #define PAWNIO_DEVICE_TYPE    41394u
@@ -29,151 +25,77 @@ typedef BOOL (WINAPI *FnOpenProcessToken)(HANDLE, DWORD, PHANDLE);
 typedef BOOL (WINAPI *FnGetTokenInformation)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID, DWORD, PDWORD);
 
 static CpuVendor detect_cpu_vendor(void) {
-    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-#ifdef _MSC_VER
-    int regs[4] = { 0 };
-    __cpuid(regs, 0);
-    ebx = (unsigned int)regs[1];
-    ecx = (unsigned int)regs[2];
-    edx = (unsigned int)regs[3];
-#else
-    __get_cpuid(0, &eax, &ebx, &ecx, &edx);
-#endif
-    (void)eax;
+    int r[4] = { 0 };
+    __cpuid(r, 0);
+    unsigned b = (unsigned)r[1], c = (unsigned)r[2], d = (unsigned)r[3];
     // CPUID leaf 0 vendor strings: "AuthenticAMD" and "GenuineIntel".
-    if (ebx == 0x68747541u && edx == 0x69746E65u && ecx == 0x444D4163u) {
-        return CPU_VENDOR_AMD;
-    }
-    if (ebx == 0x756E6547u && edx == 0x49656E69u && ecx == 0x6C65746Eu) {
-        return CPU_VENDOR_INTEL;
-    }
+    if (b == 0x68747541u && d == 0x69746E65u && c == 0x444D4163u) return CPU_VENDOR_AMD;
+    if (b == 0x756E6547u && d == 0x49656E69u && c == 0x6C65746Eu) return CPU_VENDOR_INTEL;
     return CPU_VENDOR_UNKNOWN;
 }
 
-static const wchar_t *module_name_for_vendor(CpuVendor vendor) {
+static bool file_exists(const wchar_t *path) {
+    DWORD a = GetFileAttributesW(path);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static const wchar_t *resolve_module_path(CpuVendor vendor, wchar_t *buf, size_t cap) {
+    const wchar_t *mod = NULL;
+    const wchar_t *pf = NULL;
     switch (vendor) {
-    case CPU_VENDOR_AMD:     return L"AMDFamily17.bin";
-    case CPU_VENDOR_INTEL:   return L"IntelMSR.bin";
-    case CPU_VENDOR_UNKNOWN: return NULL;
+    case CPU_VENDOR_AMD:
+        mod = L"AMDFamily17.bin";
+        pf = L"C:\\Program Files\\PawnIO\\modules\\AMDFamily17.bin";
+        break;
+    case CPU_VENDOR_INTEL:
+        mod = L"IntelMSR.bin";
+        pf = L"C:\\Program Files\\PawnIO\\modules\\IntelMSR.bin";
+        break;
+    case CPU_VENDOR_UNKNOWN:
+        return NULL;
     }
-    return NULL;
-}
+    if (!mod) return NULL;
 
-static bool join_path(wchar_t *dst, size_t cap, const wchar_t *dir, const wchar_t *file) {
-    size_t dlen = wcslen(dir);
-    size_t flen = wcslen(file);
-    bool need_sep = (dlen > 0 && dir[dlen - 1] != L'\\' && dir[dlen - 1] != L'/');
-    if (dlen > cap || flen > cap - dlen || dlen + (need_sep ? 1u : 0u) + flen + 1u > cap) {
-        return false;
-    }
-    memcpy(dst, dir, dlen * sizeof(wchar_t));
-    size_t pos = dlen;
-    if (need_sep) {
-        dst[pos++] = L'\\';
-    }
-    memcpy(dst + pos, file, (flen + 1u) * sizeof(wchar_t));
-    return true;
-}
-
-static bool try_mod_file(const wchar_t *dir, const wchar_t *mod_name,
-                         wchar_t *out, size_t cap) {
-    if (!join_path(out, cap, dir, mod_name)) {
-        return false;
-    }
-    DWORD attr = GetFileAttributesW(out);
-    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
-}
-
-static bool resolve_module_path(const wchar_t *mod_name, wchar_t *out, size_t cap) {
-    wchar_t dir[MAX_PATH];
-    wchar_t sub[MAX_PATH];
-
-    DWORD n = GetEnvironmentVariableW(L"PAWNIO_MODULES_DIR", dir, MAX_PATH);
-    if (n > 0 && n < MAX_PATH && try_mod_file(dir, mod_name, out, cap)) {
-        return true;
-    }
-
-    n = GetModuleFileNameW(NULL, dir, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        for (DWORD i = n; i > 0; --i) {
-            if (dir[i - 1] == L'\\' || dir[i - 1] == L'/') {
-                dir[i - 1] = L'\0';
-                break;
-            }
-        }
-        // Inline subdirectory array avoids pointer tables in .rdata (keeps PE .reloc empty).
-        static const wchar_t k_rel_dirs[3][12] = { L"modules", L"", L"..\\modules" };
-        for (size_t i = 0; i < sizeof(k_rel_dirs) / sizeof(k_rel_dirs[0]); ++i) {
-            const wchar_t *base = dir;
-            if (k_rel_dirs[i][0] != L'\0') {
-                if (!join_path(sub, MAX_PATH, dir, k_rel_dirs[i])) {
-                    continue;
-                }
-                base = sub;
-            }
-            if (try_mod_file(base, mod_name, out, cap)) {
-                return true;
-            }
+    // Inline subdirectory array avoids pointer tables in .rdata (keeps PE .reloc empty).
+    static const wchar_t k_subs[3][12] = { L"modules\\", L"", L"..\\modules\\" };
+    for (size_t i = 0; i < 3; ++i) {
+        if (exe_dir_join(buf, cap, k_subs[i][0] ? k_subs[i] : NULL, mod) && file_exists(buf)) {
+            return buf;
         }
     }
-
-    return try_mod_file(L"C:\\Program Files\\PawnIO\\modules", mod_name, out, cap);
-}
-
-static HANDLE open_pawnio_device(void) {
-    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    return CreateFileW(L"\\\\.\\GlobalRoot\\Device\\PawnIO",
-                       GENERIC_READ | GENERIC_WRITE, share, NULL,
-                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    return (pf && file_exists(pf)) ? pf : NULL;
 }
 
 static bool load_signed_module(HANDLE dev, const wchar_t *path) {
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) {
-        return false;
-    }
+    if (f == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER sz;
-    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 ||
-        (uint64_t)sz.QuadPart > PAWNIO_MAX_MODULE_LEN) {
-        CloseHandle(f);
-        return false;
-    }
-
-    DWORD len = (DWORD)sz.QuadPart;
     HANDLE heap = GetProcessHeap();
-    uint8_t *buf = heap ? (uint8_t *)HeapAlloc(heap, 0, len) : NULL;
-    if (!buf) {
-        CloseHandle(f);
-        return false;
+    DWORD len = 0;
+    uint8_t *buf = NULL;
+    if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 &&
+        (uint64_t)sz.QuadPart <= PAWNIO_MAX_MODULE_LEN && heap) {
+        len = (DWORD)sz.QuadPart;
+        buf = (uint8_t *)HeapAlloc(heap, 0, len);
     }
-
-    DWORD read_n = 0;
-    BOOL read_ok = ReadFile(f, buf, len, &read_n, NULL);
+    DWORD read_n = 0, ret = 0;
+    bool ok = buf && ReadFile(f, buf, len, &read_n, NULL) != FALSE && read_n == len &&
+              DeviceIoControl(dev, IOCTL_PIO_LOAD_BINARY, buf, len,
+                              NULL, 0, &ret, NULL) != FALSE;
     CloseHandle(f);
-
-    bool ok = false;
-    if (read_ok && read_n == len) {
-        DWORD ret = 0;
-        ok = DeviceIoControl(dev, IOCTL_PIO_LOAD_BINARY, buf, len,
-                             NULL, 0, &ret, NULL) != FALSE;
-    }
-    HeapFree(heap, 0, buf);
+    if (buf) HeapFree(heap, 0, buf);
     return ok;
 }
 
 static bool pawnio_exec1(HANDLE dev, const char *fn_name, uint64_t arg0, uint64_t *out) {
     PawnIoExec1 req;
     memset(&req, 0, sizeof(req));
-    for (size_t i = 0; fn_name[i] && i + 1 < PAWNIO_FN_NAME_LEN; ++i) {
-        req.fn[i] = fn_name[i];
-    }
+    for (size_t i = 0; fn_name[i] && i + 1 < PAWNIO_FN_NAME_LEN; ++i) req.fn[i] = fn_name[i];
     req.arg0 = arg0;
-
     DWORD ret = 0;
     return DeviceIoControl(dev, IOCTL_PIO_EXECUTE_FN, &req, sizeof(req),
-                           out, sizeof(*out), &ret, NULL) != FALSE &&
-           ret == sizeof(*out);
+                           out, sizeof(*out), &ret, NULL) != FALSE && ret == sizeof(*out);
 }
 
 static void disconnect_device(CpuTempCollector *t) {
@@ -186,32 +108,26 @@ static void disconnect_device(CpuTempCollector *t) {
 }
 
 static bool try_connect(CpuTempCollector *t) {
-    const wchar_t *mod_name = module_name_for_vendor(t->vendor);
-    if (!mod_name) {
-        return false;
-    }
     // Check driver availability before probing module paths on disk.
-    HANDLE dev = open_pawnio_device();
-    if (dev == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    wchar_t mod_path[MAX_PATH];
-    if (!resolve_module_path(mod_name, mod_path, MAX_PATH) || !load_signed_module(dev, mod_path)) {
+    HANDLE dev = CreateFileW(L"\\\\.\\GlobalRoot\\Device\\PawnIO",
+                             GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (dev == INVALID_HANDLE_VALUE) return false;
+    wchar_t buf[MAX_PATH];
+    const wchar_t *path = resolve_module_path(t->vendor, buf, MAX_PATH);
+    if (!path || !load_signed_module(dev, path)) {
         CloseHandle(dev);
         return false;
     }
-
     t->dev = dev;
     t->active = true;
     t->retry_countdown = 0;
-
     if (t->vendor == CPU_VENDOR_INTEL) {
         uint64_t msr = 0;
         if (pawnio_exec1(dev, "ioctl_read_msr", 0x1A2ull, &msr)) {
             uint8_t tj = (uint8_t)((msr >> 16) & 0xFFu);
-            if (tj >= 60 && tj <= 125) {
-                t->intel_tj_max = tj;
-            }
+            if (tj >= 60 && tj <= 125) t->intel_tj_max = tj;
         }
     }
     return true;
@@ -219,17 +135,11 @@ static bool try_connect(CpuTempCollector *t) {
 
 static bool is_process_elevated(void) {
     HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
-    if (!kb) {
-        return false;
-    }
-    FnOpenProcessToken open_tok =
-        (FnOpenProcessToken)(GenericFn)GetProcAddress(kb, "OpenProcessToken");
-    FnGetTokenInformation get_info =
-        (FnGetTokenInformation)(GenericFn)GetProcAddress(kb, "GetTokenInformation");
+    if (!kb) return false;
+    FnOpenProcessToken open_tok = (FnOpenProcessToken)(GenericFn)GetProcAddress(kb, "OpenProcessToken");
+    FnGetTokenInformation get_info = (FnGetTokenInformation)(GenericFn)GetProcAddress(kb, "GetTokenInformation");
     HANDLE tok = NULL;
-    if (!open_tok || !get_info || !open_tok(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
-        return false;
-    }
+    if (!open_tok || !get_info || !open_tok(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
     TOKEN_ELEVATION elev;
     DWORD len = 0;
     bool elevated = get_info(tok, TokenElevation, &elev, sizeof(elev), &len) != FALSE &&
@@ -242,30 +152,19 @@ void cpu_temp_init(CpuTempCollector *t) {
     t->initialized = true;
     t->vendor = detect_cpu_vendor();
     t->intel_tj_max = 100;
-    t->retry_countdown = 0;
     t->elevated = is_process_elevated();
     // PawnIO restricts \Device\PawnIO to SYSTEM and Administrators; skip when non-elevated.
-    if (!t->elevated || t->vendor == CPU_VENDOR_UNKNOWN) {
-        return;
-    }
-
+    if (!t->elevated || t->vendor == CPU_VENDOR_UNKNOWN) return;
     if (t->vendor == CPU_VENDOR_AMD) {
         // Shared with HWiNFO / LibreHardwareMonitor to serialize SMN index/data (0x60/0x64) pairs.
         t->pci_mutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
-        if (!t->pci_mutex) {
-            t->pci_mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_PCI");
-        }
+        if (!t->pci_mutex) t->pci_mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_PCI");
     }
-
-    if (!try_connect(t)) {
-        t->retry_countdown = PAWNIO_RETRY_TICKS;
-    }
+    if (!try_connect(t)) t->retry_countdown = PAWNIO_RETRY_TICKS;
 }
 
 int16_t cpu_temp_read(CpuTempCollector *t) {
-    if (!t->elevated || t->vendor == CPU_VENDOR_UNKNOWN) {
-        return -1;
-    }
+    if (!t->elevated || t->vendor == CPU_VENDOR_UNKNOWN) return -1;
     if (!t->active) {
         if (t->retry_countdown > 0) {
             --t->retry_countdown;
@@ -283,17 +182,12 @@ int16_t cpu_temp_read(CpuTempCollector *t) {
         bool locked = false;
         if (t->pci_mutex) {
             DWORD w = WaitForSingleObject((HANDLE)t->pci_mutex, 50);
-            if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) {
-                locked = true;
-            } else {
-                return -1;
-            }
+            if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) return -1;
+            locked = true;
         }
         uint64_t raw = 0;
         bool ok = pawnio_exec1(dev, "ioctl_read_smn", 0x00059800ull, &raw);
-        if (locked) {
-            ReleaseMutex((HANDLE)t->pci_mutex);
-        }
+        if (locked) ReleaseMutex((HANDLE)t->pci_mutex);
         if (!ok) {
             disconnect_device(t);
             return -1;
@@ -307,8 +201,7 @@ int16_t cpu_temp_read(CpuTempCollector *t) {
             return -1;
         }
         if (msr & 0x80000000ull) {
-            uint8_t delta = (uint8_t)((msr >> 16) & 0x7Fu);
-            int16_t c = (int16_t)t->intel_tj_max - (int16_t)delta;
+            int16_t c = (int16_t)t->intel_tj_max - (int16_t)((msr >> 16) & 0x7Fu);
             return (c >= 1 && c <= 130) ? c : -1;
         }
         return -1;

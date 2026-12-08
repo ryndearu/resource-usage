@@ -20,12 +20,13 @@ typedef struct {
     int       dib_w;
     int       dib_h;
     int       active_w;
+    int       mono_w;
     int       margin_x;
     int       margin_y;
     UINT      dpi;
     RECT      work_area;
     bool      shown;
-    uint8_t   row_buf[MAX_SURFACE_W];
+    uint8_t   row_buf[3 * MAX_SURFACE_W];
 } OverlaySurface;
 
 void surface_release(OverlaySurface *sf);
@@ -36,6 +37,7 @@ void surface_reposition(OverlaySurface *sf, HWND hwnd,
                         uint8_t alpha, AlignH align_h, AlignV align_v);
 void surface_present(OverlaySurface *sf, HWND hwnd,
                      const wchar_t *text, size_t len,
+                     size_t diff_c0, size_t diff_c1, bool full_redraw,
                      uint8_t alpha, AlignH align_h, AlignV align_v);
 
 #endif

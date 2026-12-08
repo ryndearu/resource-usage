@@ -39,46 +39,14 @@ void tray_init(Tray *t, HWND hwnd) {
     tray_restore(t);
 }
 
-static UINT opacity_menu_id(OpacityStep step) {
-    switch (step) {
-    case OPACITY_70:  return IDM_OPACITY_70;
-    case OPACITY_80:  return IDM_OPACITY_80;
-    case OPACITY_90:  return IDM_OPACITY_90;
-    case OPACITY_100: return IDM_OPACITY_100;
-    }
-    return IDM_OPACITY_80;
-}
-
-static UINT align_v_menu_id(AlignV v) {
-    switch (v) {
-    case ALIGN_V_TOP:    return IDM_ALIGN_TOP;
-    case ALIGN_V_BOTTOM: return IDM_ALIGN_BOTTOM;
-    }
-    return IDM_ALIGN_TOP;
-}
-
-static UINT align_h_menu_id(AlignH h) {
-    switch (h) {
-    case ALIGN_H_LEFT:   return IDM_ALIGN_LEFT;
-    case ALIGN_H_CENTER: return IDM_ALIGN_CENTER;
-    case ALIGN_H_RIGHT:  return IDM_ALIGN_RIGHT;
-    }
-    return IDM_ALIGN_RIGHT;
-}
-
 static HMENU build_submenu(const MenuItem *items, size_t count, uint32_t check_mask) {
     HMENU sub = CreatePopupMenu();
-    if (!sub) {
-        return NULL;
-    }
+    if (!sub) return NULL;
     for (size_t i = 0; i < count; ++i) {
-        BOOL ok;
-        if (items[i].id == 0u) {
-            ok = AppendMenuW(sub, MF_SEPARATOR, 0, NULL);
-        } else {
-            UINT flags = MF_STRING | ((check_mask & (1u << i)) ? MF_CHECKED : MF_UNCHECKED);
-            ok = AppendMenuW(sub, flags, items[i].id, items[i].label);
-        }
+        BOOL ok = (items[i].id == 0u)
+                      ? AppendMenuW(sub, MF_SEPARATOR, 0, NULL)
+                      : AppendMenuW(sub, MF_STRING | ((check_mask & (1u << i)) ? MF_CHECKED : MF_UNCHECKED),
+                                    items[i].id, items[i].label);
         if (!ok) {
             DestroyMenu(sub);
             return NULL;
@@ -88,9 +56,7 @@ static HMENU build_submenu(const MenuItem *items, size_t count, uint32_t check_m
 }
 
 static bool attach_submenu(HMENU parent, HMENU *sub, const wchar_t *label) {
-    if (!*sub || !AppendMenuW(parent, MF_POPUP, (UINT_PTR)*sub, label)) {
-        return false;
-    }
+    if (!*sub || !AppendMenuW(parent, MF_POPUP, (UINT_PTR)*sub, label)) return false;
     *sub = NULL; // Owned by parent menu once attached.
     return true;
 }
@@ -102,46 +68,39 @@ void tray_show_menu(const Tray *t, bool overlay_visible,
                    METRIC_RAM == (1u << 2) && METRIC_VRAM == (1u << 3) &&
                    METRIC_NET == (1u << 4) && METRIC_BAT == (1u << 5),
                    "MetricFlags bit order must match tray menu order");
+    _Static_assert(IDM_OPACITY_100 == IDM_OPACITY_70 + OPACITY_100 &&
+                   IDM_ALIGN_BOTTOM == IDM_ALIGN_TOP + ALIGN_V_BOTTOM &&
+                   IDM_ALIGN_RIGHT == IDM_ALIGN_LEFT + ALIGN_H_RIGHT,
+                   "radio menu IDs must be contiguous");
 
-    static const MenuItem k_metric_items[] = {
-        { IDM_METRIC_CPU,  L"CPU" },
-        { IDM_METRIC_GPU,  L"GPU" },
-        { IDM_METRIC_RAM,  L"RAM" },
-        { IDM_METRIC_VRAM, L"VRAM" },
-        { IDM_METRIC_NET,  L"Network" },
-        { IDM_METRIC_BAT,  L"Battery" },
+    static const MenuItem k_metrics[] = {
+        { IDM_METRIC_CPU, L"CPU" },     { IDM_METRIC_GPU, L"GPU" },
+        { IDM_METRIC_RAM, L"RAM" },     { IDM_METRIC_VRAM, L"VRAM" },
+        { IDM_METRIC_NET, L"Network" }, { IDM_METRIC_BAT, L"Battery" },
     };
-    static const MenuItem k_position_items[] = {
-        { IDM_ALIGN_TOP,    L"Top" },
-        { IDM_ALIGN_BOTTOM, L"Bottom" },
-        { 0u,               L"" },
-        { IDM_ALIGN_LEFT,   L"Left" },
-        { IDM_ALIGN_CENTER, L"Center" },
-        { IDM_ALIGN_RIGHT,  L"Right" },
+    static const MenuItem k_pos[] = {
+        { IDM_ALIGN_TOP, L"Top" },   { IDM_ALIGN_BOTTOM, L"Bottom" }, { 0u, L"" },
+        { IDM_ALIGN_LEFT, L"Left" }, { IDM_ALIGN_CENTER, L"Center" }, { IDM_ALIGN_RIGHT, L"Right" },
     };
-    static const MenuItem k_opacity_items[] = {
-        { IDM_OPACITY_70,  L"70%" },
-        { IDM_OPACITY_80,  L"80%" },
-        { IDM_OPACITY_90,  L"90%" },
-        { IDM_OPACITY_100, L"100%" },
+    static const MenuItem k_opacity[] = {
+        { IDM_OPACITY_70, L"70%" }, { IDM_OPACITY_80, L"80%" },
+        { IDM_OPACITY_90, L"90%" }, { IDM_OPACITY_100, L"100%" },
     };
 
     HMENU menu = CreatePopupMenu();
-    if (!menu) {
-        return;
-    }
-    HMENU m_sub = build_submenu(k_metric_items, ARRAY_LEN(k_metric_items), metric_mask);
-    HMENU p_sub = build_submenu(k_position_items, ARRAY_LEN(k_position_items), 0u);
-    HMENU o_sub = build_submenu(k_opacity_items, ARRAY_LEN(k_opacity_items), 0u);
+    if (!menu) return;
+    HMENU m_sub = build_submenu(k_metrics, ARRAY_LEN(k_metrics), metric_mask);
+    HMENU p_sub = build_submenu(k_pos, ARRAY_LEN(k_pos), 0u);
+    HMENU o_sub = build_submenu(k_opacity, ARRAY_LEN(k_opacity), 0u);
     if (p_sub) {
-        CheckMenuRadioItem(p_sub, IDM_ALIGN_TOP, IDM_ALIGN_BOTTOM,
-                           align_v_menu_id(align_v), MF_BYCOMMAND);
-        CheckMenuRadioItem(p_sub, IDM_ALIGN_LEFT, IDM_ALIGN_RIGHT,
-                           align_h_menu_id(align_h), MF_BYCOMMAND);
+        UINT av = (align_v <= ALIGN_V_BOTTOM) ? (IDM_ALIGN_TOP + (UINT)align_v) : IDM_ALIGN_TOP;
+        UINT ah = (align_h <= ALIGN_H_RIGHT) ? (IDM_ALIGN_LEFT + (UINT)align_h) : IDM_ALIGN_RIGHT;
+        CheckMenuRadioItem(p_sub, IDM_ALIGN_TOP, IDM_ALIGN_BOTTOM, av, MF_BYCOMMAND);
+        CheckMenuRadioItem(p_sub, IDM_ALIGN_LEFT, IDM_ALIGN_RIGHT, ah, MF_BYCOMMAND);
     }
     if (o_sub) {
-        CheckMenuRadioItem(o_sub, IDM_OPACITY_70, IDM_OPACITY_100,
-                           opacity_menu_id(opacity), MF_BYCOMMAND);
+        UINT op = (opacity <= OPACITY_100) ? (IDM_OPACITY_70 + (UINT)opacity) : IDM_OPACITY_80;
+        CheckMenuRadioItem(o_sub, IDM_OPACITY_70, IDM_OPACITY_100, op, MF_BYCOMMAND);
     }
 
     bool built = m_sub && p_sub && o_sub &&
@@ -170,9 +129,7 @@ void tray_show_menu(const Tray *t, bool overlay_visible,
 }
 
 void tray_remove(Tray *t) {
-    if (!t->added) {
-        return;
-    }
+    if (!t->added) return;
     NOTIFYICONDATAW nid;
     fill_nid(&nid, t->hwnd);
     Shell_NotifyIconW(NIM_DELETE, &nid);

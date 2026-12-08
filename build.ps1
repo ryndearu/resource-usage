@@ -54,14 +54,14 @@ $objDir = 'build/obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
 $releaseFlags = $common + @(
-    '-Oz', '-fomit-frame-pointer', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+    '-Os', '-fomit-frame-pointer', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
     '-ffunction-sections', '-fdata-sections', '-Isrc', '-c'
 )
 
 $sources = @(
     'src/main.c', 'src/metrics.c', 'src/text_alpha.c', 'src/config.c',
     'src/surface.c', 'src/overlay.c', 'src/tray.c',
-    'src/collect.c', 'src/collect_sys.c', 'src/collect_cpu_temp.c',
+    'src/collect.c', 'src/collect_cpu_temp.c',
     'src/collect_net.c', 'src/collect_gpu.c'
 )
 

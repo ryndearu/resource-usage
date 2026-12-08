@@ -19,7 +19,7 @@ static void wbuf_str(WBuf *b, const wchar_t *s) {
     }
 }
 
-static void wbuf_begin_section(WBuf *b, const wchar_t *label) {
+static void wbuf_sec(WBuf *b, const wchar_t *label) {
     if (b->any) {
         wbuf_str(b, L" | ");
     } else {
@@ -67,13 +67,10 @@ static void wbuf_temp(WBuf *b, int16_t temp_c) {
 static size_t rate_unit_for(uint64_t bps) {
     // Promote whenever rounding at 1 decimal reaches 100.0 so a synced down/up pair never splits units.
     for (size_t u = 0; u < 2; ++u) {
-        unsigned shift = (unsigned)((u + 1u) * 10u);
-        uint64_t whole = bps >> shift;
-        if (whole < 99ull) {
-            return u;
-        }
-        uint64_t mask = (1ull << shift) - 1ull;
-        if (whole == 99ull && (((bps & mask) * 10ull + (1ull << (shift - 1u))) >> shift) < 10ull) {
+        unsigned sh = (unsigned)((u + 1u) * 10u);
+        uint64_t whole = bps >> sh;
+        if (whole < 99ull ||
+            (whole == 99ull && (((bps & ((1ull << sh) - 1ull)) * 10ull + (1ull << (sh - 1u))) >> sh) < 10ull)) {
             return u;
         }
     }
@@ -83,46 +80,33 @@ static size_t rate_unit_for(uint64_t bps) {
 static void wbuf_rate_unit(WBuf *b, uint64_t bps, size_t u) {
     // Fixed 5 monospace chars (D.DDu or DD.Du) prevents network spikes from shifting the line.
     static const wchar_t k_suffix[3] = { L'K', L'M', L'G' };
-    unsigned shift = (unsigned)((u + 1u) * 10u);
-    uint64_t whole = bps >> shift;
-    uint64_t rem = bps & ((1ull << shift) - 1ull);
-    uint64_t half = 1ull << (shift - 1u);
-    wchar_t tmp[6];
+    unsigned sh = (unsigned)((u + 1u) * 10u);
+    uint64_t whole = bps >> sh;
+    uint64_t rem = bps & ((1ull << sh) - 1ull);
+    uint64_t half = 1ull << (sh - 1u);
+    uint32_t digits;
+    size_t dot_pos;
 
     if (whole < 10ull) {
-        uint64_t hundredths = (rem * 100ull + half) >> shift;
-        if (hundredths >= 100ull) {
-            whole += 1ull;
-            hundredths = 0ull;
-        }
-        if (whole < 10ull) {
-            tmp[0] = (wchar_t)(L'0' + whole);
-            tmp[1] = L'.';
-            tmp[2] = (wchar_t)(L'0' + (hundredths / 10ull));
-            tmp[3] = (wchar_t)(L'0' + (hundredths % 10ull));
+        digits = (uint32_t)(whole * 100ull + ((rem * 100ull + half) >> sh));
+        if (digits < 1000u) {
+            dot_pos = 1u;
         } else {
             // Rounded up from 9.995+ to 10.0.
-            tmp[0] = L'1';
-            tmp[1] = L'0';
-            tmp[2] = L'.';
-            tmp[3] = L'0';
+            digits = 100u;
+            dot_pos = 2u;
         }
     } else {
-        uint64_t tenths = (rem * 10ull + half) >> shift;
-        if (tenths >= 10ull) {
-            whole += 1ull;
-            tenths = 0ull;
-        }
-        if (whole >= 100ull) {
-            whole = 99ull;
-            tenths = 9ull;
-        }
-        tmp[0] = (wchar_t)(L'0' + (whole / 10ull));
-        tmp[1] = (wchar_t)(L'0' + (whole % 10ull));
-        tmp[2] = L'.';
-        tmp[3] = (wchar_t)(L'0' + tenths);
+        uint64_t d = (whole >= 100ull) ? 999ull : (whole * 10ull + ((rem * 10ull + half) >> sh));
+        digits = (d > 999ull) ? 999u : (uint32_t)d;
+        dot_pos = 2u;
     }
 
+    wchar_t tmp[6];
+    tmp[0] = (wchar_t)(L'0' + (digits / 100u));
+    tmp[dot_pos] = L'.';
+    tmp[3u - dot_pos] = (wchar_t)(L'0' + ((digits / 10u) % 10u));
+    tmp[3] = (wchar_t)(L'0' + (digits % 10u));
     tmp[4] = k_suffix[u];
     tmp[5] = L'\0';
     wbuf_str(b, tmp);
@@ -145,30 +129,16 @@ OverlayPos calc_overlay_pos(int32_t left, int32_t top, int32_t right, int32_t bo
     int64_t area_w = (int64_t)right - (int64_t)left;
     int64_t x = (int64_t)right - (int64_t)win_w - (int64_t)margin_x;
     switch (align_h) {
-    case ALIGN_H_LEFT:
-        x = (int64_t)left + (int64_t)margin_x;
-        break;
-    case ALIGN_H_CENTER:
-        x = (int64_t)left + ((area_w > (int64_t)win_w) ? ((area_w - (int64_t)win_w) / 2) : 0);
-        break;
-    case ALIGN_H_RIGHT:
-        x = (int64_t)right - (int64_t)win_w - (int64_t)margin_x;
-        break;
+    case ALIGN_H_LEFT:   x = (int64_t)left + (int64_t)margin_x; break;
+    case ALIGN_H_CENTER: x = (int64_t)left + ((area_w > win_w) ? ((area_w - win_w) / 2) : 0); break;
+    case ALIGN_H_RIGHT:  x = (int64_t)right - (int64_t)win_w - (int64_t)margin_x; break;
     }
-
     int64_t y = (int64_t)top + (int64_t)margin_y;
     switch (align_v) {
-    case ALIGN_V_TOP:
-        y = (int64_t)top + (int64_t)margin_y;
-        break;
-    case ALIGN_V_BOTTOM:
-        y = (int64_t)bottom - (int64_t)win_h - (int64_t)margin_y;
-        break;
+    case ALIGN_V_TOP:    y = (int64_t)top + (int64_t)margin_y; break;
+    case ALIGN_V_BOTTOM: y = (int64_t)bottom - (int64_t)win_h - (int64_t)margin_y; break;
     }
-
-    if (x < (int64_t)left) x = (int64_t)left;
-    if (y < (int64_t)top)  y = (int64_t)top;
-    OverlayPos pos = { (int32_t)x, (int32_t)y };
+    OverlayPos pos = { (int32_t)(x < left ? left : x), (int32_t)(y < top ? top : y) };
     return pos;
 }
 
@@ -188,24 +158,15 @@ uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
         d_total >>= 8;
         busy >>= 8;
     }
-    if (d_total == 0u) {
-        return 100u;
-    }
-    uint64_t pct = (busy * 100u + d_total / 2u) / d_total;
+    uint64_t pct = (d_total == 0u) ? 100u : ((busy * 100u + d_total / 2u) / d_total);
     return (pct > 100u) ? 100u : (uint8_t)pct;
 }
 
 int16_t decode_amd_smn_temp(uint32_t raw) {
     // THM_TCON_CUR_TMP (0x00059800): bits [31:21] in 0.125 C steps; bit 19 shifts scale by -49 C.
-    int32_t milli_c = (int32_t)((raw >> 21) * 125u);
-    if (raw & 0x00080000u) {
-        milli_c -= 49000;
-    }
+    int32_t milli_c = (int32_t)((raw >> 21) * 125u) - ((raw & 0x00080000u) ? 49000 : 0);
     int32_t c = (milli_c + 500) / 1000;
-    if (c < 1 || c > 130) {
-        return -1;
-    }
-    return (int16_t)c;
+    return (c >= 1 && c <= 130) ? (int16_t)c : -1;
 }
 
 void format_rate_w(uint64_t bytes_per_sec, wchar_t *out, size_t cap) {
@@ -224,7 +185,7 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
     WBuf b = { out, cap, 0, false };
 
     if (mask & METRIC_CPU) {
-        wbuf_begin_section(&b, L"CPU ");
+        wbuf_sec(&b, L"CPU ");
         wbuf_u32(&b, m->cpu_pct);
         wbuf_ch(&b, L'%');
         if (m->show_cpu_temp) {
@@ -232,9 +193,8 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
             wbuf_temp(&b, m->cpu_temp_c);
         }
     }
-
     if (mask & METRIC_GPU) {
-        wbuf_begin_section(&b, L"GPU ");
+        wbuf_sec(&b, L"GPU ");
         if (m->gpu_pct >= 0) {
             wbuf_u32(&b, (uint32_t)m->gpu_pct);
             wbuf_ch(&b, L'%');
@@ -244,32 +204,28 @@ size_t format_overlay_line(const Metrics *m, uint32_t mask, wchar_t *out, size_t
         wbuf_ch(&b, L' ');
         wbuf_temp(&b, m->gpu_temp_c);
     }
-
     if (mask & METRIC_RAM) {
-        wbuf_begin_section(&b, L"RAM ");
+        wbuf_sec(&b, L"RAM ");
         wbuf_gb_pair(&b, m->ram_used_mb, m->ram_total_mb);
     }
-
     if (mask & METRIC_VRAM) {
-        wbuf_begin_section(&b, L"VRAM ");
+        wbuf_sec(&b, L"VRAM ");
         if (m->vram_used_mb >= 0 && m->vram_total_mb > 0) {
             wbuf_gb_pair(&b, (uint32_t)m->vram_used_mb, (uint32_t)m->vram_total_mb);
         } else {
             wbuf_str(&b, L"--");
         }
     }
-
     if (mask & METRIC_NET) {
         uint64_t peak = (m->net_down_bps > m->net_up_bps) ? m->net_down_bps : m->net_up_bps;
         size_t u = rate_unit_for(peak);
-        wbuf_begin_section(&b, L"\x2193");
+        wbuf_sec(&b, L"\x2193");
         wbuf_rate_unit(&b, m->net_down_bps, u);
         wbuf_str(&b, L" \x2191");
         wbuf_rate_unit(&b, m->net_up_bps, u);
     }
-
     if ((mask & METRIC_BAT) && m->battery_pct >= 0) {
-        wbuf_begin_section(&b, L"BAT ");
+        wbuf_sec(&b, L"BAT ");
         wbuf_u32(&b, (uint32_t)m->battery_pct);
         wbuf_ch(&b, L'%');
         if (m->ac_plugged) {

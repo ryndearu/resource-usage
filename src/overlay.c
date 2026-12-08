@@ -24,32 +24,40 @@ typedef struct {
     Tray           tray;
 } OverlayState;
 
-static UINT query_window_dpi(HWND hwnd) {
-    UINT d = GetDpiForWindow(hwnd);
-    return (d >= 72u && d <= 480u) ? d : 96u;
-}
-
 static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool force) {
     if (!st->visible) {
         return;
     }
-    size_t clamped = (len < LINE_BUF_CAP - 1) ? len : (LINE_BUF_CAP - 1);
-    if (clamped == 0) {
+    size_t n = (len < LINE_BUF_CAP - 1) ? len : (LINE_BUF_CAP - 1);
+    if (n == 0) {
         st->last_len = 0;
         st->last_line[0] = L'\0';
         surface_hide(&st->surface, st->hwnd);
         return;
     }
-    if (!force && clamped == st->last_len &&
-        memcmp(text, st->last_line, clamped * sizeof(wchar_t)) == 0) {
-        return;
+
+    size_t c0 = 0;
+    size_t c1 = n;
+    bool full = force || n != st->last_len;
+    if (!full) {
+        while (c0 < n && text[c0] == st->last_line[c0]) {
+            ++c0;
+        }
+        if (c0 == n) {
+            return;
+        }
+        while (c1 > c0 && text[c1 - 1] == st->last_line[c1 - 1]) {
+            --c1;
+        }
+        memcpy(st->last_line + c0, text + c0, (c1 - c0) * sizeof(wchar_t));
+    } else if (text != st->last_line) {
+        memcpy(st->last_line, text, n * sizeof(wchar_t));
+        st->last_line[n] = L'\0';
+        st->last_len = n;
     }
-    if (text != st->last_line) {
-        memcpy(st->last_line, text, clamped * sizeof(wchar_t));
-        st->last_line[clamped] = L'\0';
-        st->last_len = clamped;
-    }
+
     surface_present(&st->surface, st->hwnd, st->last_line, st->last_len,
+                    c0, c1, full,
                     opacity_step_to_alpha(st->cfg.opacity), st->cfg.align_h, st->cfg.align_v);
 }
 
@@ -228,7 +236,8 @@ HWND overlay_create(HINSTANCE inst) {
     config_load(st->config_path, &st->cfg);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
 
-    if (!surface_rebuild(&st->surface, query_window_dpi(hwnd), 0)) {
+    UINT dpi = GetDpiForWindow(hwnd);
+    if (!surface_rebuild(&st->surface, (dpi >= 72u && dpi <= 480u) ? dpi : 96u, 0)) {
         DestroyWindow(hwnd);
         return NULL;
     }

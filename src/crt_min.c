@@ -17,27 +17,6 @@ void *memcpy(void *dst, const void *src, size_t n) {
     return dst;
 }
 
-int memcmp(const void *a, const void *b, size_t n) {
-    const unsigned char *x = (const unsigned char *)a;
-    const unsigned char *y = (const unsigned char *)b;
-    while (n--) {
-        if (*x != *y) {
-            return (int)*x - (int)*y;
-        }
-        ++x;
-        ++y;
-    }
-    return 0;
-}
-
-size_t wcslen(const wchar_t *s) {
-    size_t n = 0;
-    while (s[n]) {
-        ++n;
-    }
-    return n;
-}
-
 void mainCRTStartup(void) {
     int rc = wWinMain(GetModuleHandleW(NULL), NULL, NULL, SW_SHOWDEFAULT);
     ExitProcess((UINT)rc);

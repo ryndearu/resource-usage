@@ -1,8 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include "collect.h"
-#include <windows.h>
 #include <limits.h>
 #include <string.h>
+#include <windows.h>
 
 typedef LONG NTSTATUS;
 typedef UINT D3DKMT_HANDLE;
@@ -75,7 +75,7 @@ extern NTSTATUS WINAPI D3DKMTQueryAdapterInfo(const KmtQueryAdapterInfo *);
 extern NTSTATUS WINAPI D3DKMTQueryStatistics(KmtQueryStatistics *);
 
 static int32_t bytes_to_mb_clamped(uint64_t bytes) {
-    uint64_t mb = bytes / (1024ull * 1024ull);
+    uint64_t mb = bytes >> 20;
     return (mb > (uint64_t)INT32_MAX) ? INT32_MAX : (int32_t)mb;
 }
 
@@ -93,8 +93,7 @@ static uint64_t scan_adapter_stats(LUID luid, uint32_t *out_nodes,
 
     const uint32_t *u32 = (const uint32_t *)qs.result_words;
     uint32_t nb_segments = u32[0];
-    uint32_t node_count = u32[1];
-    *out_nodes = (node_count > MAX_GPU_NODES) ? MAX_GPU_NODES : node_count;
+    *out_nodes = (u32[1] > MAX_GPU_NODES) ? MAX_GPU_NODES : u32[1];
 
     uint64_t total_ded = 0;
     memset(&qs, 0, sizeof(qs));
@@ -106,7 +105,7 @@ static uint64_t scan_adapter_stats(LUID luid, uint32_t *out_nodes,
             const uint8_t *rb = (const uint8_t *)qs.result_words;
             uint64_t commit_limit = 0;
             uint32_t aperture = 1;
-            memcpy(&commit_limit, rb + 0, sizeof(commit_limit));
+            memcpy(&commit_limit, rb, sizeof(commit_limit));
             memcpy(&aperture, rb + D3DKMT_SEGMENT_APERTURE_OFFSET, sizeof(aperture));
             if (aperture == 0 && commit_limit > 0) {
                 out_seg_ids[(*out_seg_count)++] = i;
@@ -132,15 +131,11 @@ void gpu_collect_init(GpuCollector *g) {
     for (ULONG i = 0; i < ea.num_adapters; ++i) {
         UINT atype = 0;
         KmtQueryAdapterInfo qi = { list[i].h_adapter, KMTQAITYPE_ADAPTERTYPE, &atype, sizeof(atype) };
-        if (D3DKMTQueryAdapterInfo(&qi) == 0) {
-            if ((atype & ADAPTERTYPE_SOFTWARE) != 0 || (atype & ADAPTERTYPE_RENDER) == 0) {
-                continue;
-            }
+        if (D3DKMTQueryAdapterInfo(&qi) == 0 &&
+            ((atype & ADAPTERTYPE_SOFTWARE) != 0 || (atype & ADAPTERTYPE_RENDER) == 0)) {
+            continue;
         }
-
-        uint32_t nodes = 0;
-        uint32_t seg_ids[MAX_GPU_SEGMENTS];
-        uint32_t seg_count = 0;
+        uint32_t nodes = 0, seg_count = 0, seg_ids[MAX_GPU_SEGMENTS];
         uint64_t ded_bytes = scan_adapter_stats(list[i].adapter_luid, &nodes, seg_ids, &seg_count);
         if (best_idx == UINT32_MAX || ded_bytes > best_vram) {
             best_idx = (uint32_t)i;
@@ -194,54 +189,50 @@ void gpu_collect_sample(GpuCollector *g, uint32_t mask, Metrics *out) {
     if (!g->ready) {
         return;
     }
-
     LUID luid = { g->luid_low, g->luid_high };
+    KmtQueryStatistics qs;
 
     if (mask & METRIC_GPU) {
         out->gpu_temp_c = read_gpu_temp(g);
-        if (g->node_count > 0 && g->qpc_freq > 0) {
-            LARGE_INTEGER now_li;
-            if (QueryPerformanceCounter(&now_li) && now_li.QuadPart >= 0) {
-                uint64_t now_qpc = (uint64_t)now_li.QuadPart;
-                uint64_t elapsed_100ns = 0;
-                if (g->has_prev_node && now_qpc > g->prev_qpc) {
-                    uint64_t dt = now_qpc - g->prev_qpc;
-                    uint64_t whole = dt / g->qpc_freq;
-                    uint64_t rem = dt % g->qpc_freq;
-                    if (whole <= UINT64_MAX / 10000000ull) {
-                        elapsed_100ns = whole * 10000000ull + (rem * 10000000ull) / g->qpc_freq;
-                    }
+        LARGE_INTEGER now_li;
+        if (g->node_count > 0 && g->qpc_freq > 0 &&
+            QueryPerformanceCounter(&now_li) && now_li.QuadPart >= 0) {
+            uint64_t now_qpc = (uint64_t)now_li.QuadPart;
+            uint64_t elapsed_100ns = 0;
+            if (g->has_prev_node && now_qpc > g->prev_qpc) {
+                uint64_t dt = now_qpc - g->prev_qpc;
+                uint64_t whole = dt / g->qpc_freq;
+                if (whole <= UINT64_MAX / 10000000ull) {
+                    elapsed_100ns = whole * 10000000ull + ((dt % g->qpc_freq) * 10000000ull) / g->qpc_freq;
                 }
+            }
 
-                uint8_t max_pct = 0;
-                bool any_ok = false;
-                KmtQueryStatistics qs;
-                memset(&qs, 0, sizeof(qs));
-                qs.type = D3DKMT_QS_NODE;
-                qs.adapter_luid = luid;
-                for (uint32_t i = 0; i < g->node_count; ++i) {
-                    qs.result_words[0] = 0;
-                    qs.query_id = i;
-                    if (D3DKMTQueryStatistics(&qs) == 0) {
-                        int64_t rt = 0;
-                        memcpy(&rt, qs.result_words, sizeof(rt));
-                        if (g->has_prev_node && elapsed_100ns > 0 && rt >= g->prev_node_rt[i]) {
-                            uint64_t delta = (uint64_t)(rt - g->prev_node_rt[i]);
-                            uint64_t idle = (delta >= elapsed_100ns) ? 0ull : (elapsed_100ns - delta);
-                            uint8_t pct = calc_usage_pct(0u, 0u, idle, elapsed_100ns);
-                            if (pct > max_pct) {
-                                max_pct = pct;
-                            }
-                            any_ok = true;
+            uint64_t max_delta = 0;
+            bool any_ok = false;
+            memset(&qs, 0, sizeof(qs));
+            qs.type = D3DKMT_QS_NODE;
+            qs.adapter_luid = luid;
+            for (uint32_t i = 0; i < g->node_count; ++i) {
+                qs.result_words[0] = 0;
+                qs.query_id = i;
+                if (D3DKMTQueryStatistics(&qs) == 0) {
+                    int64_t rt = 0;
+                    memcpy(&rt, qs.result_words, sizeof(rt));
+                    if (g->has_prev_node && elapsed_100ns > 0 && rt >= g->prev_node_rt[i]) {
+                        uint64_t delta = (uint64_t)(rt - g->prev_node_rt[i]);
+                        if (delta > max_delta) {
+                            max_delta = delta;
                         }
-                        g->prev_node_rt[i] = rt;
+                        any_ok = true;
                     }
+                    g->prev_node_rt[i] = rt;
                 }
-                g->prev_qpc = now_qpc;
-                g->has_prev_node = true;
-                if (any_ok) {
-                    out->gpu_pct = (int16_t)max_pct;
-                }
+            }
+            g->prev_qpc = now_qpc;
+            g->has_prev_node = true;
+            if (any_ok) {
+                uint64_t idle = (max_delta >= elapsed_100ns) ? 0ull : (elapsed_100ns - max_delta);
+                out->gpu_pct = (int16_t)calc_usage_pct(0u, 0u, idle, elapsed_100ns);
             }
         }
     } else {
@@ -253,7 +244,6 @@ void gpu_collect_sample(GpuCollector *g, uint32_t mask, Metrics *out) {
         if (g->ded_seg_count > 0) {
             uint64_t resident = 0;
             bool any_ok = false;
-            KmtQueryStatistics qs;
             memset(&qs, 0, sizeof(qs));
             qs.type = D3DKMT_QS_SEGMENT;
             qs.adapter_luid = luid;

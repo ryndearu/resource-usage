@@ -1,76 +1,88 @@
 #include "text_alpha.h"
+#include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
-void composite_outlined_text(uint32_t *pixels, uint8_t *row_buf,
-                             int stride, int active_w, int h) {
-    if (!pixels || !row_buf || stride <= 0 || active_w <= 0 || h <= 0) {
+static void extract_luma_row(const uint32_t *src, uint8_t *dst, size_t w) {
+    for (size_t i = 0; i < w; ++i) {
+        uint32_t p = src[i];
+        if (p == 0u) {
+            dst[i] = 0u;
+        } else {
+            // Rec.601 luma folds ClearType RGB subpixel coverage into monochrome alpha.
+            uint32_t r = (p >> 16) & 0xFFu;
+            uint32_t g = (p >> 8) & 0xFFu;
+            uint32_t b = p & 0xFFu;
+            dst[i] = (uint8_t)((r * 77u + g * 150u + b * 29u + 128u) >> 8);
+        }
+    }
+}
+
+void composite_outlined_rect(uint32_t *pixels, uint8_t *row_buf,
+                             int stride, int x0, int x1, int h) {
+    if (!pixels || !row_buf || stride <= 0 || h <= 0) {
         return;
     }
-    if (active_w > stride) {
-        active_w = stride;
+    if (x0 < 0) {
+        x0 = 0;
     }
-    if ((size_t)stride > SIZE_MAX / (size_t)h / sizeof(uint32_t)) {
+    if (x1 > stride) {
+        x1 = stride;
+    }
+    if (x0 >= x1 || (size_t)stride > SIZE_MAX / (size_t)h / sizeof(uint32_t)) {
         return;
     }
 
     size_t s = (size_t)stride;
-    size_t aw = (size_t)active_w;
+    size_t w = (size_t)(x1 - x0);
     size_t hh = (size_t)h;
+    uint8_t *prev = row_buf;
+    uint8_t *curr = row_buf + w;
+    uint8_t *next = row_buf + 2u * w;
 
+    memset(prev, 0, w);
+    extract_luma_row(pixels + (size_t)x0, curr, w);
+
+    // Single streaming pass over pixels using 3 rolling L1-resident luma rows.
     for (size_t y = 0; y < hh; ++y) {
-        uint32_t *row = pixels + y * s;
-        for (size_t x = 0; x < aw; ++x) {
-            // Rec.601 luma folds ClearType RGB subpixel coverage into smooth monochrome alpha.
-            uint32_t p = row[x];
-            uint32_t r = (p >> 16) & 0xFFu;
-            uint32_t g = (p >> 8) & 0xFFu;
-            uint32_t b = p & 0xFFu;
-            row[x] = (r * 77u + g * 150u + b * 29u + 128u) >> 8;
+        uint32_t *row = pixels + y * s + (size_t)x0;
+        bool has_next = (y + 1u < hh);
+        if (has_next) {
+            extract_luma_row(row + s, next, w);
         }
-    }
-
-    for (size_t x = 0; x < aw; ++x) {
-        row_buf[x] = 0u;
-    }
-
-    // In-place pass 2: row_buf holds row y-1 luma, left_fg/diag_fg hold (x-1, y)/(x-1, y-1),
-    // while row[x+1] and next[x] still hold unmodified pass-1 luma.
-    for (size_t y = 0; y < hh; ++y) {
-        uint32_t *row = pixels + y * s;
-        const uint32_t *next = (y + 1 < hh) ? (row + s) : NULL;
-        uint32_t diag_fg = 0u;
-        uint32_t left_fg = 0u;
-        for (size_t x = 0; x < aw; ++x) {
-            uint32_t fg = row[x];
-            uint32_t up = row_buf[x];
-            uint32_t shadow = diag_fg;
-            uint32_t left = left_fg;
-            diag_fg = up;
-            row_buf[x] = (uint8_t)fg;
-            left_fg = fg;
-
-            // Gamma-like lift keeps thin 1px antialiased stems crisp white over dark backgrounds.
-            uint32_t fg_out = fg + ((255u - fg) * fg) / 510u;
-            if (fg_out >= 255u) {
-                row[x] = 0xFFFFFFFFu;
+        for (size_t i = 0; i < w; ++i) {
+            uint32_t fg = curr[i];
+            if (fg == 255u) {
+                row[i] = 0xFFFFFFFFu;
                 continue;
             }
+            uint32_t up = prev[i];
+            uint32_t down = has_next ? next[i] : 0u;
+            uint32_t left = (i > 0u) ? curr[i - 1u] : 0u;
+            uint32_t right = (i + 1u < w) ? curr[i + 1u] : 0u;
+            uint32_t shadow = (i > 0u) ? prev[i - 1u] : 0u;
+            if ((fg | up | down | left | right | shadow) == 0u) {
+                row[i] = 0u;
+                continue;
+            }
+            // Gamma-like lift keeps thin 1px antialiased stems crisp white over dark backgrounds.
+            uint32_t fg_out = fg + ((255u - fg) * fg) / 510u;
             // Orthogonal 4-neighbor rim + 1px bottom-right shadow avoids blocky 3x3 corner bloat.
             uint32_t ortho = fg;
             if (up > ortho) ortho = up;
             if (left > ortho) ortho = left;
-            if (next && next[x] > ortho) ortho = next[x];
-            if (x + 1 < aw && row[x + 1] > ortho) ortho = row[x + 1];
+            if (down > ortho) ortho = down;
+            if (right > ortho) ortho = right;
 
             uint32_t edge_a = (ortho * 130u) >> 8;
             uint32_t drop_a = (shadow * 215u) >> 8;
             uint32_t bg_a = (drop_a > edge_a) ? drop_a : edge_a;
-            if (fg_out == 0u && bg_a == 0u) {
-                row[x] = 0u;
-                continue;
-            }
             uint32_t out_a = fg_out + ((bg_a * (255u - fg_out) + 127u) / 255u);
-            row[x] = (out_a << 24) | (fg_out << 16) | (fg_out << 8) | fg_out;
+            row[i] = (out_a << 24) | (fg_out << 16) | (fg_out << 8) | fg_out;
         }
+        uint8_t *tmp = prev;
+        prev = curr;
+        curr = next;
+        next = tmp;
     }
 }

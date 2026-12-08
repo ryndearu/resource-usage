@@ -75,7 +75,6 @@ void collector_init(Collector *c);
 void collector_sample(Collector *c, uint64_t now_ms, uint32_t mask, Metrics *out);
 void collector_shutdown(Collector *c);
 
-void sys_collect_sample(SysCollector *s, uint32_t mask, Metrics *out);
 void cpu_temp_init(CpuTempCollector *t);
 int16_t cpu_temp_read(CpuTempCollector *t);
 void cpu_temp_shutdown(CpuTempCollector *t);
