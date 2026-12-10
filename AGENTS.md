@@ -2,25 +2,40 @@
 
 ## Commands
 
+### Windows (x64)
 - Build release: `.\build.ps1` (outputs zero-CRT `build\resource-usage.exe` via `zig cc -target x86_64-windows-gnu -Os -flto -fomit-frame-pointer -nostdlib`)
 - Run unit tests: `.\build.ps1 -Test`
 - Run UBSan tests (separate `build-san/`): `.\build.ps1 -Sanitize`
 
+### Linux / Wayland (x64)
+- Build release: `./linux/build.sh` (outputs stripped `linux/build/resource-usage` via `cc`/`gcc`/`clang`/`zig cc -Os -flto`)
+- Run unit tests: `./linux/build.sh --test`
+- Run UBSan tests (separate `linux/build-san/`): `./linux/build.sh --sanitize`
+
 ## Engineering Rules
 
-- Pure C11 targeting Windows 10/11 x64 (`-DUNICODE -D_UNICODE -std=c11 -Wall -Wextra -Wpedantic`), zero third-party dependencies, no `-Wno-*` flags or warning pragmas.
-- Keep code clean, human-readable, and auditable; keep every file `<= 400` lines and headers self-contained with minimal includes.
-- Isolate OS-independent logic (`src/core.{h,c}`) from Win32 APIs so pure-C unit tests run cleanly under `-Sanitize` (UBSan in `build-san/`).
+- Pure C11 targeting Windows 10/11 x64 (`-DUNICODE -D_UNICODE -std=c11 -Wall -Wextra -Wpedantic`) and Linux Wayland (`-std=c11 -Wall -Wextra -Wpedantic`), zero third-party dependencies, no `-Wno-*` flags or warning pragmas.
+- Keep code clean, human-readable, and auditable; keep file count and LOC minimal, every file `<= 400` lines, and headers self-contained with minimal includes.
+- Isolate OS-independent logic (`src/core.{h,c}` and `linux/src/core.{h,c}`) from OS APIs so pure-C unit tests run cleanly under UBSan (`build-san/` and `linux/build-san/`).
 - No mutable globals or static constructors (collector and UI state live inside owner structs).
 - Use exhaustive enum `switch` without `default:` (handle invalid values after the `switch`).
-- Check allocation, syscall, and Win32 library return values; use bounded string/memory ops only (`memcpy`, never `sprintf`/`strcpy`); guard integer/size arithmetic against overflow.
-- Keep steady-state `2000 ms` `WM_TIMER` ticks allocation-free on the single UI thread; stop the timer when hidden.
-- Keep unit tests minimal in `tests/test_core.c`; run `.\build.ps1 -Test`, `.\build.ps1 -Sanitize`, and `.\build.ps1` after changes.
+- Check allocation, syscall, and OS library return values; use bounded string/memory ops only (`memcpy`, never `sprintf`/`strcpy`); guard integer/size arithmetic against overflow.
+- Keep steady-state `2000 ms` ticks allocation-free on a single thread (`WM_TIMER` on Windows, `poll()` + `timerfd` on Linux); stop/disarm the timer when hidden (`0%` CPU).
+- Keep unit tests minimal in `tests/test_core.c` and `linux/tests/test_core.c`; run test, UBSan, and release builds after changes.
 
 ## Architecture Notes
 
+### Windows (`src/`)
 - `src/crt_min.c`: release-only `-nostdlib` entry (`mainCRTStartup`) and `-fno-builtin` `memset`/`memcpy` (ERMS `__stosb`/`__movsb`); imports only `kernel32`, `user32`, `gdi32`, `shell32` and avoids static pointer tables so PE emits zero `.reloc` section.
 - `src/core.{h,c}`: OS-independent `Metrics` struct, `CPU | GPU | RAM | VRAM` integer UTF-16 formatter, `calc_top_center_x`, `calc_usage_pct`, `decode_amd_smn_temp`, and 1-row rolling premultiplied BGRA outlined-text compositor (`composite_outlined_text`).
 - `src/collect.{h,c}`: Win32 telemetry owner (`Collector`) — CPU % (`GetSystemTimes`), RAM (`GlobalMemoryStatusEx`), and PawnIO CPU Temp (`TokenElevation` via `kernelbase.dll`, `\Device\PawnIO`, `AMDFamily17.bin` SMN `0x00059800` serialized via `Global\Access_PCI`, `IntelMSR.bin` `0x19C`/`0x1A2`, periodic reconnect; zero WinRing0).
 - `src/collect_gpu.c`: direct `gdi32.lib` `D3DKMT` GPU discovery/utilization/temp/VRAM (`KMTQAITYPE_ADAPTERTYPE = 15`, `KMTQAITYPE_ADAPTERPERFDATA = 62`, `D3DKMTQueryStatistics` `sizeof == 808`, `SEGMENT = 3`, `NODE = 5`, `Aperture` at offset `40`, input union at `800`).
 - `src/main.c`: click-through layered window pinned top-center at permanent `80%` opacity (`12px Consolas` DIB via `UpdateLayeredWindow`, cached `rcWork`/`shown`, startup `SetProcessWorkingSetSize` trim), single-instance mutex (`Local\RU`), Per-Monitor DPI v2, `2000 ms` timer, and minimal tray menu (`Hide/Show Overlay`, `Exit`).
+
+### Linux / Wayland (`linux/src/`)
+- `linux/src/core.{h,c}`: OS-independent `Metrics`, `/proc/stat`, `/proc/meminfo`, and millidegree parsers, UTF-8 formatter, embedded 216-byte `5x9` monospace glyph bitmap, and 1-row rolling premultiplied ARGB8888 outlined-text compositor (`render_overlay_line` at `80%` opacity).
+- `linux/src/collect.h`: shared Linux telemetry (`Collector`, `GpuCollector`) and Wayland overlay (`WlOverlay`) structs and prototypes.
+- `linux/src/collect.c`: cached-fd `/proc/stat`, `/proc/meminfo` (`pread` offset `0`), and unprivileged `/sys/class/hwmon` CPU temp discovery (`k10temp`/`zenpower`/`zenpower3`/`coretemp`/`x86_pkg_temp`/`acpitz`).
+- `linux/src/collect_gpu.c`: NVIDIA (`dlopen("libnvidia-ml.so.1")` NVML), AMD (`amdgpu` sysfs + `hwmon`, preferring discrete VRAM), and Intel (`xe`/`i915` idle residency + `hwmon`) GPU telemetry.
+- `linux/src/wayland.c`: zero-dependency Wayland + `zwlr_layer_shell_v1` wire protocol client over Unix sockets (`SCM_RIGHTS` `memfd_create` double-buffered `480x20` `wl_shm`, `ZWLR_LAYER_OVERLAY`, `ANCHOR_TOP`, `exclusive_zone = 0`, empty `wl_region` click-through, unmap/remap hide/show).
+- `linux/src/main.c`: zero-heap/zero-`stdio` entry (`WlOverlay` and `Collector` on stack), `$XDG_RUNTIME_DIR/resource-usage.lock` single-instance `flock`, and `poll()` + `timerfd` (`2000 ms`, disarmed when hidden) + `signalfd` (`SIGUSR1` toggle, `SIGTERM`/`SIGINT` exit).

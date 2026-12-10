@@ -1,6 +1,6 @@
 # resource-usage
 
-Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center at `80%` opacity on low-spec Windows 10/11 (x64). Written in pure C11 directly against Win32 with zero third-party or CRT runtime dependencies.
+Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center at `80%` opacity on Windows 10/11 (x64) and Linux Wayland (`linux/`). Written in pure C11 with zero third-party dependencies.
 
 ```text
 CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
@@ -16,7 +16,7 @@ CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
   - **CPU Temp (Safe / Signed):** Direct `DeviceIoControl` to the Microsoft-signed [PawnIO](https://pawnio.eu) kernel driver using official signed modules (`modules/AMDFamily17.bin` `ioctl_read_smn` with `Global\Access_PCI` lock, `modules/IntelMSR.bin` `ioctl_read_msr`). Elevation is checked via `kernelbase.dll` (zero `advapi32.dll`); CPU temp is hidden automatically when non-elevated (`CPU 20%`) and auto-retries periodically when elevated.
   - **GPU %, GPU Temp, VRAM GB:** Direct `gdi32.dll` `D3DKMTEnumAdapters2`, `D3DKMTQueryAdapterInfo` (`KMTQAITYPE_ADAPTERTYPE`, `KMTQAITYPE_ADAPTERPERFDATA`), and `D3DKMTQueryStatistics` (hardware nodes & dedicated segments) — zero `dxgi.dll` or COM usage.
 
-## Build & Test
+## Build & Test (Windows)
 
 Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-windows-gnu`, no Visual Studio install needed):
 
@@ -29,7 +29,7 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
 .\build.ps1
 ```
 
-## Usage
+## Usage (Windows)
 
 - **Standard run:** `.\build\resource-usage.exe` (CPU Temp is hidden automatically without elevation).
 - **Live CPU Temp (PawnIO):**
@@ -40,6 +40,17 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
      2. `<exe_dir>\..\modules\`
      3. `C:\Program Files\PawnIO\modules\`
 
+## Linux / Wayland
+
+A standalone pure-C11 Wayland port (`zwlr_layer_shell_v1` for KDE Plasma 6 / KWin, Hyprland, Sway, River, Niri, Wayfire) lives in [`linux/`](linux/README.md) (~21 KB stripped ELF, zero third-party deps, zero heap/`stdio` usage, unprivileged `hwmon` CPU temp + NVIDIA/AMD/Intel GPU telemetry):
+
+```sh
+./linux/build.sh --test && ./linux/build.sh --sanitize && ./linux/build.sh
+./linux/build/resource-usage &
+pkill -USR1 -x resource-usage   # toggle hide/show (0% CPU when hidden)
+pkill -x resource-usage         # quit
+```
+
 ## Layout
 
 - `src/crt_min.c` — zero-CRT release entry (`mainCRTStartup`) and ERMS `__stosb`/`__movsb` `memset`/`memcpy`
@@ -49,3 +60,4 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
 - `src/main.c` — fixed `80%` top-center click-through layered overlay and minimal tray (`Hide/Show Overlay`, `Exit`)
 - `modules/` — official signed `AMDFamily17.bin` & `IntelMSR.bin` (`namazso/PawnIO.Modules` v0.2.12, LGPL-2.1)
 - `tests/test_core.c` — minimal unit tests for formatting, positioning, math, and pixel compositing
+- `linux/` — standalone Linux / Wayland (`zwlr_layer_shell_v1`) port; see [linux/README.md](linux/README.md)
