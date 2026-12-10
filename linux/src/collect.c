@@ -122,7 +122,7 @@ static void trim_eol(char *s) {
 }
 
 typedef struct {
-    char    name[13];
+    char    name[15];
     uint8_t rank;
 } NameRank;
 
@@ -226,7 +226,7 @@ void collector_init(Collector *c) {
     c->meminfo_fd = sys_open_ro("/proc/meminfo");
     c->cpu_temp_fd = open_cpu_temp_fd();
 
-    char buf[128];
+    char buf[256];
     if (sys_read_fd(c->stat_fd, buf, sizeof(buf)) &&
         parse_proc_stat(buf, &c->prev_idle, &c->prev_total)) {
         c->has_prev_cpu = true;
@@ -243,7 +243,7 @@ void collector_sample(Collector *c, Metrics *m) {
     m->vram_used_mb = -1;
     m->vram_total_mb = -1;
 
-    char stat_buf[128];
+    char stat_buf[256];
     uint64_t idle = 0, total = 0;
     if (sys_read_fd(c->stat_fd, stat_buf, sizeof(stat_buf)) &&
         parse_proc_stat(stat_buf, &idle, &total)) {

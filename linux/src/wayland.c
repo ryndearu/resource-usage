@@ -53,7 +53,7 @@ static bool wl_send_raw(WlOverlay *wl, void *data, size_t len, int pass_fd) {
             memcpy(CMSG_DATA(cm), &pass_fd, sizeof(int));
         }
 
-        ssize_t n = sendmsg(wl->fd, &msg, MSG_NOSIGNAL);
+        ssize_t n = sendmsg(wl->fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -239,9 +239,10 @@ static bool wl_read_events(WlOverlay *wl, bool blocking) {
 
             uint32_t words[64];
             size_t nwords = (mlen - 8u) / 4u;
-            if (nwords <= 64u) {
-                if (nwords > 0u) memcpy(words, wl->rx_buf + off + 8u, nwords * sizeof(uint32_t));
-                wl_handle_event(wl, hdr[0], op, words, nwords);
+            if (nwords <= 64u || (hdr[0] == WL_DISPLAY_ID && op == EV_DISPLAY_ERROR)) {
+                size_t cwords = (nwords <= 64u) ? nwords : 64u;
+                if (cwords > 0u) memcpy(words, wl->rx_buf + off + 8u, cwords * sizeof(uint32_t));
+                wl_handle_event(wl, hdr[0], op, words, cwords);
             }
             off += mlen;
         }
@@ -373,10 +374,11 @@ bool wl_overlay_present(WlOverlay *wl, const char *utf8) {
     if (slot == 2u) return false;
 
     uint32_t *dst = wl->shm_pixels + slot * (size_t)(OVERLAY_W * OVERLAY_H);
+    if (wl->draw_w < OVERLAY_W || wl->draw_h < OVERLAY_H) memset(dst, 0, OVERLAY_SLOT_BYTES);
     render_overlay_line(dst, wl->row_buf, OVERLAY_W, wl->draw_w, wl->draw_h, utf8, OVERLAY_ALPHA);
 
     uint32_t attach[3] = { wl->buf_id[slot], 0u, 0u };
-    uint32_t damage[4] = { 0u, 0u, (uint32_t)wl->draw_w, (uint32_t)wl->draw_h };
+    uint32_t damage[4] = { 0u, 0u, (uint32_t)OVERLAY_W, (uint32_t)OVERLAY_H };
     wl_pack(wl, wl->surf_id, OP_SURF_ATTACH, attach, 3u);
     wl_pack(wl, wl->surf_id, OP_SURF_DAMAGE, damage, 4u);
     wl_pack0(wl, wl->surf_id, OP_SURF_COMMIT);

@@ -27,7 +27,7 @@ bool parse_proc_stat(const char *buf, uint64_t *idle, uint64_t *total);
 bool parse_proc_meminfo(const char *buf, uint32_t *used_mb, uint32_t *total_mb);
 size_t format_overlay_line(const Metrics *m, char *out, size_t cap);
 int measure_overlay_line_px(const char *utf8);
-// Clears [0, w) x [0, h), draws centered 5x9 monospace glyphs + outline/shadow into premultiplied ARGB8888.
+// Clears [0, w) x [0, h), draws centered 5x8 monospace glyphs + outline/shadow into premultiplied ARGB8888.
 void render_overlay_line(uint32_t *pixels, uint8_t *row_buf, int stride, int w, int h,
                          const char *utf8, uint8_t opacity);
 

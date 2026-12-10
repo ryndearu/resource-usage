@@ -88,7 +88,12 @@ static void surface_release(OverlaySurface *sf) {
     }
     if (sf->dib)  DeleteObject(sf->dib);
     if (sf->font) DeleteObject(sf->font);
-    memset(sf, 0, offsetof(OverlaySurface, work_area));
+    sf->mem_dc = NULL;
+    sf->dib = sf->old_bmp = NULL;
+    sf->font = sf->old_font = NULL;
+    sf->pixels = NULL;
+    sf->dib_w = sf->dib_h = 0;
+    sf->dpi = 0u;
 }
 
 static bool surface_rebuild(OverlaySurface *sf, UINT dpi, int min_w) {
@@ -157,16 +162,11 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
         while (i < n && text[i] == st->last_line[i]) ++i;
         if (i == n) return;
     }
-    if (text != st->last_line) {
-        memcpy(st->last_line, text, n * sizeof(wchar_t));
-        st->last_line[n] = L'\0';
-        st->last_len = n;
-    }
 
     OverlaySurface *sf = &st->sf;
     SIZE ext = { 0, 0 };
     if (!sf->mem_dc || !sf->pixels ||
-        !GetTextExtentPoint32W(sf->mem_dc, st->last_line, (int)n, &ext) || ext.cx <= 0) {
+        !GetTextExtentPoint32W(sf->mem_dc, text, (int)n, &ext) || ext.cx <= 0) {
         return;
     }
     int aw = ext.cx + TEXT_PAD * 2;
@@ -179,7 +179,7 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
     for (int y = 0; y < sf->dib_h; ++y) {
         memset(sf->pixels + (size_t)y * (size_t)sf->dib_w, 0, (size_t)aw * sizeof(uint32_t));
     }
-    if (!TextOutW(sf->mem_dc, TEXT_PAD, TEXT_PAD, st->last_line, (int)n)) return;
+    if (!TextOutW(sf->mem_dc, TEXT_PAD, TEXT_PAD, text, (int)n)) return;
     composite_outlined_text(sf->pixels, sf->row_buf, sf->dib_w, aw, sf->dib_h);
 
     POINT zero = { 0, 0 };
@@ -193,7 +193,14 @@ static void render_line(OverlayState *st, const wchar_t *text, size_t len, bool 
         ShowWindow(st->hwnd, SW_SHOWNA);
         sf->shown = true;
     }
-    UpdateLayeredWindow(st->hwnd, NULL, &dst, &sz, sf->mem_dc, &zero, 0, &bf, ULW_ALPHA);
+    if (!UpdateLayeredWindow(st->hwnd, NULL, &dst, &sz, sf->mem_dc, &zero, 0, &bf, ULW_ALPHA)) {
+        return;
+    }
+    if (text != st->last_line) {
+        memcpy(st->last_line, text, n * sizeof(wchar_t));
+        st->last_line[n] = L'\0';
+        st->last_len = n;
+    }
 }
 
 static void tick_update(OverlayState *st, bool force_draw) {

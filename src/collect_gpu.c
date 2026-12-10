@@ -84,9 +84,10 @@ static uint64_t scan_gpu_segments(LUID luid, uint32_t *out_nodes,
     qs_init(&qs, D3DKMT_QS_ADAPTER, luid);
     if (D3DKMTQueryStatistics(&qs) != 0) return 0;
 
-    const uint32_t *u32 = (const uint32_t *)qs.result_words;
-    uint32_t nb_seg = u32[0];
-    *out_nodes = (u32[1] > MAX_GPU_NODES) ? MAX_GPU_NODES : u32[1];
+    uint32_t hdr[2];
+    memcpy(hdr, qs.result_words, sizeof(hdr));
+    uint32_t nb_seg = hdr[0];
+    *out_nodes = (hdr[1] > MAX_GPU_NODES) ? MAX_GPU_NODES : hdr[1];
 
     uint64_t total_ded = 0;
     qs_init(&qs, D3DKMT_QS_SEGMENT, luid);
