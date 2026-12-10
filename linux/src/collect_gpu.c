@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include "collect.h"
-#include <dirent.h>
 #include <dlfcn.h>
 #include <string.h>
 #include <time.h>
@@ -28,36 +27,35 @@ static bool is_drm_card_name(const char *name) {
 
 static int open_drm_hwmon_temp(const char *dev_dir) {
     char hroot[256];
-    if (!sys_join(hroot, sizeof(hroot), dev_dir, "/hwmon")) return -1;
-    DIR *dir = opendir(hroot);
-    if (!dir) return -1;
+    DirIter dir;
+    if (!sys_join(hroot, sizeof(hroot), dev_dir, "/hwmon") || !dir_open(&dir, hroot)) return -1;
 
     int fd = -1;
-    struct dirent *de;
-    while ((de = readdir(dir)) != NULL) {
-        if (strncmp(de->d_name, "hwmon", 5) != 0) continue;
+    const char *dname;
+    while ((dname = dir_next(&dir)) != NULL) {
+        if (strncmp(dname, "hwmon", 5) != 0) continue;
         char path[256];
-        if (sys_join3(path, sizeof(path), hroot, "/", de->d_name)) {
+        if (sys_join3(path, sizeof(path), hroot, "/", dname)) {
             char t1[256];
             if (sys_join(t1, sizeof(t1), path, "/temp1_input")) fd = sys_open_ro(t1);
             if (fd < 0 && sys_join(t1, sizeof(t1), path, "/temp2_input")) fd = sys_open_ro(t1);
             if (fd >= 0) break;
         }
     }
-    closedir(dir);
+    dir_close(&dir);
     return fd;
 }
 
-static bool load_sym(void *lib, const char *name, const char *fallback, void *fn_out, size_t sz) {
-    void *sym = dlsym(lib, name);
-    if (!sym && fallback) sym = dlsym(lib, fallback);
-    if (!sym || sz != sizeof(void *)) return false;
-    // memcpy avoids ISO C forbidden object-to-function pointer casts under -Wpedantic.
-    memcpy(fn_out, &sym, sz);
-    return true;
-}
+typedef int (*FnNvmlInit)(void);
+typedef int (*FnNvmlDevCount)(unsigned int *);
+typedef int (*FnNvmlDevHandle)(unsigned int, void **);
 
 static bool try_init_nvml(GpuCollector *g) {
+    _Static_assert(sizeof(FnNvmlInit) == sizeof(void *), "function pointer size mismatch");
+    // Skip dlopen on non-NVIDIA hosts so ld.so does not probe/allocate for a missing library.
+    if (access("/dev/nvidiactl", F_OK) != 0 && access("/sys/module/nvidia", F_OK) != 0) {
+        return false;
+    }
     void *lib = dlopen("libnvidia-ml.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) return false;
 
@@ -69,15 +67,23 @@ static bool try_init_nvml(GpuCollector *g) {
     FnNvmlTemp temp_fn = NULL;
     FnNvmlMem mem_fn = NULL;
 
-    bool ok = load_sym(lib, "nvmlInit_v2", "nvmlInit", &init_fn, sizeof(init_fn)) &&
-              load_sym(lib, "nvmlShutdown", NULL, &shut_fn, sizeof(shut_fn)) &&
-              load_sym(lib, "nvmlDeviceGetCount_v2", "nvmlDeviceGetCount",
-                       &count_fn, sizeof(count_fn)) &&
-              load_sym(lib, "nvmlDeviceGetHandleByIndex_v2", "nvmlDeviceGetHandleByIndex",
-                       &handle_fn, sizeof(handle_fn)) &&
-              load_sym(lib, "nvmlDeviceGetUtilizationRates", NULL, &util_fn, sizeof(util_fn)) &&
-              load_sym(lib, "nvmlDeviceGetTemperature", NULL, &temp_fn, sizeof(temp_fn)) &&
-              load_sym(lib, "nvmlDeviceGetMemoryInfo", NULL, &mem_fn, sizeof(mem_fn));
+    const struct { const char *name, *alt; void *dst; } syms[] = {
+        { "nvmlInit_v2", "nvmlInit", &init_fn },
+        { "nvmlShutdown", NULL, &shut_fn },
+        { "nvmlDeviceGetCount_v2", "nvmlDeviceGetCount", &count_fn },
+        { "nvmlDeviceGetHandleByIndex_v2", "nvmlDeviceGetHandleByIndex", &handle_fn },
+        { "nvmlDeviceGetUtilizationRates", NULL, &util_fn },
+        { "nvmlDeviceGetTemperature", NULL, &temp_fn },
+        { "nvmlDeviceGetMemoryInfo", NULL, &mem_fn },
+    };
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); ++i) {
+        void *sym = dlsym(lib, syms[i].name);
+        if (!sym && syms[i].alt) sym = dlsym(lib, syms[i].alt);
+        if (!sym) { ok = false; break; }
+        // memcpy avoids ISO C forbidden object-to-function pointer casts under -Wpedantic.
+        memcpy(syms[i].dst, &sym, sizeof(sym));
+    }
     if (!ok || init_fn() != 0) {
         dlclose(lib);
         return false;
@@ -114,57 +120,8 @@ static bool try_init_nvml(GpuCollector *g) {
     return true;
 }
 
-static bool try_init_amd(GpuCollector *g) {
-    DIR *dir = opendir("/sys/class/drm");
-    if (!dir) return false;
-
-    char best_dev[256] = { 0 };
-    uint64_t best_vram = 0;
-    bool found = false;
-
-    struct dirent *de;
-    while ((de = readdir(dir)) != NULL) {
-        if (!is_drm_card_name(de->d_name)) continue;
-        char dev[256] = { 0 };
-        char busy_path[256];
-        char tmp[64];
-        if (!sys_join3(dev, sizeof(dev), "/sys/class/drm/", de->d_name, "/device") ||
-            !sys_join(busy_path, sizeof(busy_path), dev, "/gpu_busy_percent") ||
-            !sys_read_path(busy_path, tmp, sizeof(tmp))) {
-            continue;
-        }
-        uint64_t vram = 0;
-        char vtot_path[256];
-        if (sys_join(vtot_path, sizeof(vtot_path), dev, "/mem_info_vram_total") &&
-            sys_read_path(vtot_path, tmp, sizeof(tmp))) {
-            (void)parse_u64(tmp, &vram);
-        }
-        // Prefer discrete Radeon GPUs (largest VRAM) over integrated Ryzen APUs.
-        if (!found || vram > best_vram) {
-            found = true;
-            best_vram = vram;
-            memcpy(best_dev, dev, sizeof(best_dev));
-        }
-    }
-    closedir(dir);
-    if (!found) return false;
-
-    char path[256];
-    if (!sys_join(path, sizeof(path), best_dev, "/gpu_busy_percent")) return false;
-    g->busy_fd = sys_open_ro(path);
-    if (g->busy_fd < 0) return false;
-
-    g->temp_fd = open_drm_hwmon_temp(best_dev);
-    if (best_vram > 0u && sys_join(path, sizeof(path), best_dev, "/mem_info_vram_used")) {
-        g->vram_used_fd = sys_open_ro(path);
-        if (g->vram_used_fd >= 0) g->vram_total_mb = bytes_to_mb_i32(best_vram);
-    }
-    g->kind = GPU_AMD;
-    return true;
-}
-
 static int open_intel_idle_fd(const char *card_dir) {
-    static const char *const k_rel[] = {
+    static const char k_rel[3][44] = {
         "/device/tile0/gt0/gtidle/idle_residency_ms",
         "/gt/gt0/rc6_residency_ms",
         "/power/rc6_residency_ms",
@@ -178,35 +135,69 @@ static int open_intel_idle_fd(const char *card_dir) {
     return -1;
 }
 
-static bool try_init_intel(GpuCollector *g) {
-    DIR *dir = opendir("/sys/class/drm");
-    if (!dir) return false;
+static bool try_init_drm(GpuCollector *g) {
+    DirIter dir;
+    if (!dir_open(&dir, "/sys/class/drm")) return false;
 
-    struct dirent *de;
-    while ((de = readdir(dir)) != NULL) {
-        if (!is_drm_card_name(de->d_name)) continue;
-        char card[256];
-        char dev[256];
-        if (!sys_join(card, sizeof(card), "/sys/class/drm/", de->d_name)) continue;
-        int idle_fd = open_intel_idle_fd(card);
-        if (idle_fd < 0) continue;
+    char amd_dev[256] = { 0 }, intel_dev[256] = { 0 };
+    uint64_t best_vram = 0;
+    bool found_amd = false;
+    int intel_fd = -1;
 
-        g->busy_fd = idle_fd;
-        if (sys_join(dev, sizeof(dev), card, "/device")) {
-            g->temp_fd = open_drm_hwmon_temp(dev);
+    const char *dname;
+    while ((dname = dir_next(&dir)) != NULL) {
+        if (!is_drm_card_name(dname)) continue;
+        char card[256], dev[256], path[256], tmp[64];
+        if (!sys_join(card, sizeof(card), "/sys/class/drm/", dname) ||
+            !sys_join(dev, sizeof(dev), card, "/device")) {
+            continue;
         }
-        uint64_t idle_ms = 0, wall_ms = 0;
-        if (sys_read_u64_fd(g->busy_fd, &idle_ms) && monotonic_ms(&wall_ms)) {
-            g->prev_idle_ms = idle_ms;
-            g->prev_wall_ms = wall_ms;
-            g->has_prev_intel = true;
+        if (sys_join(path, sizeof(path), dev, "/gpu_busy_percent") &&
+            sys_read_path(path, tmp, sizeof(tmp))) {
+            uint64_t vram = 0;
+            if (sys_join(path, sizeof(path), dev, "/mem_info_vram_total") &&
+                sys_read_path(path, tmp, sizeof(tmp))) {
+                (void)parse_u64(tmp, &vram);
+            }
+            // Prefer discrete Radeon GPUs (largest VRAM) over integrated Ryzen APUs.
+            if (!found_amd || vram > best_vram) {
+                found_amd = true;
+                best_vram = vram;
+                memcpy(amd_dev, dev, sizeof(amd_dev));
+            }
+        } else if (!found_amd && intel_fd < 0) {
+            intel_fd = open_intel_idle_fd(card);
+            if (intel_fd >= 0) memcpy(intel_dev, dev, sizeof(intel_dev));
         }
-        g->kind = GPU_INTEL;
-        closedir(dir);
+    }
+    dir_close(&dir);
+
+    if (found_amd) {
+        if (intel_fd >= 0) close(intel_fd);
+        char path[256];
+        if (!sys_join(path, sizeof(path), amd_dev, "/gpu_busy_percent")) return false;
+        g->busy_fd = sys_open_ro(path);
+        if (g->busy_fd < 0) return false;
+        g->temp_fd = open_drm_hwmon_temp(amd_dev);
+        if (best_vram > 0u && sys_join(path, sizeof(path), amd_dev, "/mem_info_vram_used")) {
+            g->vram_used_fd = sys_open_ro(path);
+            if (g->vram_used_fd >= 0) g->vram_total_mb = bytes_to_mb_i32(best_vram);
+        }
+        g->kind = GPU_AMD;
         return true;
     }
-    closedir(dir);
-    return false;
+    if (intel_fd < 0) return false;
+
+    g->busy_fd = intel_fd;
+    g->temp_fd = open_drm_hwmon_temp(intel_dev);
+    uint64_t idle_ms = 0, wall_ms = 0;
+    if (sys_read_u64_fd(g->busy_fd, &idle_ms) && monotonic_ms(&wall_ms)) {
+        g->prev_idle_ms = idle_ms;
+        g->prev_wall_ms = wall_ms;
+        g->has_prev_intel = true;
+    }
+    g->kind = GPU_INTEL;
+    return true;
 }
 
 void gpu_init(GpuCollector *g) {
@@ -217,8 +208,7 @@ void gpu_init(GpuCollector *g) {
     g->vram_total_mb = -1;
 
     if (try_init_nvml(g)) return;
-    if (try_init_amd(g)) return;
-    (void)try_init_intel(g);
+    (void)try_init_drm(g);
 }
 
 void gpu_sample(GpuCollector *g, Metrics *m) {
@@ -242,12 +232,12 @@ void gpu_sample(GpuCollector *g, Metrics *m) {
         return;
     }
     case GPU_AMD: {
-        int64_t busy = 0;
-        if (sys_read_i64_fd(g->busy_fd, &busy) && busy >= 0) {
-            m->gpu_pct = (busy > 100) ? 100 : (int16_t)busy;
+        uint64_t busy = 0;
+        if (sys_read_u64_fd(g->busy_fd, &busy)) {
+            m->gpu_pct = (busy > 100u) ? 100 : (int16_t)busy;
         }
-        int64_t temp_raw = 0;
-        if (g->temp_fd >= 0 && sys_read_i64_fd(g->temp_fd, &temp_raw)) {
+        uint64_t temp_raw = 0;
+        if (g->temp_fd >= 0 && sys_read_u64_fd(g->temp_fd, &temp_raw)) {
             m->gpu_temp_c = millideg_to_c(temp_raw);
         }
         uint64_t used_bytes = 0;
@@ -269,8 +259,8 @@ void gpu_sample(GpuCollector *g, Metrics *m) {
             g->prev_wall_ms = wall_ms;
             g->has_prev_intel = true;
         }
-        int64_t temp_raw = 0;
-        if (g->temp_fd >= 0 && sys_read_i64_fd(g->temp_fd, &temp_raw)) {
+        uint64_t temp_raw = 0;
+        if (g->temp_fd >= 0 && sys_read_u64_fd(g->temp_fd, &temp_raw)) {
             m->gpu_temp_c = millideg_to_c(temp_raw);
         }
         return;

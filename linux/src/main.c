@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/prctl.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
@@ -71,6 +72,9 @@ int main(void) {
         close(lock_fd);
         return 1;
     }
+
+    // Coarser timer slack lets the kernel coalesce 2s wakeups for deeper CPU C-states.
+    (void)prctl(PR_SET_TIMERSLACK, 50000000L, 0, 0, 0);
 
     collector_init(&col);
     char last_line[LINE_BUF_CAP] = { 0 };

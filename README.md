@@ -42,7 +42,7 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
 
 ## Linux / Wayland
 
-A standalone pure-C11 Wayland port (`zwlr_layer_shell_v1` for KDE Plasma 6 / KWin, Hyprland, Sway, River, Niri, Wayfire) lives in [`linux/`](linux/README.md) (~21 KB stripped ELF, zero third-party deps, zero heap/`stdio` usage, unprivileged `hwmon` CPU temp + NVIDIA/AMD/Intel GPU telemetry):
+A standalone pure-C11 Wayland port (`zwlr_layer_shell_v1` for KDE Plasma 6 / KWin, Hyprland, Sway, River, Niri, Wayfire) lives in [`linux/`](linux/README.md) (~22 KB stripped ELF, `0` heap VMAs / ~181 KB PSS, zero third-party deps, zero `stdio` usage, unprivileged `hwmon` CPU temp + NVIDIA/AMD/Intel GPU telemetry):
 
 ```sh
 ./linux/build.sh --test && ./linux/build.sh --sanitize && ./linux/build.sh

@@ -3,8 +3,8 @@
 
 #include "core.h"
 
-#define OVERLAY_W          480
-#define OVERLAY_H          20
+#define OVERLAY_W          464
+#define OVERLAY_H          14
 #define OVERLAY_STRIDE     (OVERLAY_W * 4)
 #define OVERLAY_SLOT_BYTES (OVERLAY_STRIDE * OVERLAY_H)
 #define OVERLAY_POOL_BYTES (OVERLAY_SLOT_BYTES * 2)
@@ -27,10 +27,7 @@ typedef struct {
     unsigned long long used;
 } NvmlMemory;
 
-typedef int (*FnNvmlInit)(void);
 typedef int (*FnNvmlShutdown)(void);
-typedef int (*FnNvmlDevCount)(unsigned int *);
-typedef int (*FnNvmlDevHandle)(unsigned int, void **);
 typedef int (*FnNvmlUtil)(void *, NvmlUtil *);
 typedef int (*FnNvmlTemp)(void *, unsigned int, unsigned int *);
 typedef int (*FnNvmlMem)(void *, NvmlMemory *);
@@ -63,6 +60,12 @@ typedef struct {
 } Collector;
 
 typedef struct {
+    int      fd;
+    size_t   pos, len;
+    uint64_t buf[128];
+} DirIter;
+
+typedef struct {
     int       fd;
     uint32_t  next_id;
     uint32_t  registry_id, sync_cb_id;
@@ -76,10 +79,16 @@ typedef struct {
     bool      sync_done;
     bool      visible, configured, needs_redraw;
     bool      closed, failed;
-    size_t    rx_len;
-    uint8_t   rx_buf[8192];
+    size_t    rx_len, tx_len;
+    bool      tx_err;
+    uint32_t  tx_buf[48];
+    uint8_t   rx_buf[2048];
     uint8_t   row_buf[OVERLAY_W];
 } WlOverlay;
+
+bool dir_open(DirIter *it, const char *path);
+const char *dir_next(DirIter *it);
+void dir_close(DirIter *it);
 
 bool sys_join(char *out, size_t cap, const char *a, const char *b);
 bool sys_join3(char *out, size_t cap, const char *a, const char *b, const char *c);
@@ -87,7 +96,6 @@ int  sys_open_ro(const char *path);
 bool sys_read_fd(int fd, char *buf, size_t cap);
 bool sys_read_path(const char *path, char *buf, size_t cap);
 bool sys_read_u64_fd(int fd, uint64_t *out);
-bool sys_read_i64_fd(int fd, int64_t *out);
 
 void gpu_init(GpuCollector *g);
 void gpu_sample(GpuCollector *g, Metrics *m);

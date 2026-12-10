@@ -1,4 +1,5 @@
 #include "core.h"
+#include <string.h>
 
 typedef struct {
     char  *buf;
@@ -120,27 +121,10 @@ bool parse_u64(const char *s, uint64_t *out) {
     return parse_u64_adv(s, out) != NULL;
 }
 
-bool parse_i64(const char *s, int64_t *out) {
-    if (!s || !out) return false;
-    while (*s == ' ' || *s == '\t') ++s;
-    bool neg = (*s == '-');
-    if (neg || *s == '+') ++s;
-    uint64_t mag = 0;
-    if (!parse_u64_adv(s, &mag)) return false;
-    if (neg) {
-        if (mag > (uint64_t)INT64_MAX + 1u) return false;
-        *out = (mag == (uint64_t)INT64_MAX + 1u) ? INT64_MIN : -(int64_t)mag;
-    } else {
-        if (mag > (uint64_t)INT64_MAX) return false;
-        *out = (int64_t)mag;
-    }
-    return true;
-}
-
-int16_t millideg_to_c(int64_t milli_c) {
-    if (milli_c < 0 || milli_c > 200000) return -1;
-    int64_t c = (milli_c + 500) / 1000;
-    return (c >= 1 && c <= 130) ? (int16_t)c : -1;
+int16_t millideg_to_c(uint64_t milli_c) {
+    if (milli_c > 200000u) return -1;
+    uint64_t c = (milli_c + 500u) / 1000u;
+    return (c >= 1u && c <= 130u) ? (int16_t)c : -1;
 }
 
 bool parse_proc_stat(const char *buf, uint64_t *idle, uint64_t *total) {
@@ -179,41 +163,37 @@ static uint32_t kb_to_mb(uint64_t kb) {
 }
 
 bool parse_proc_meminfo(const char *buf, uint32_t *used_mb, uint32_t *total_mb) {
+    // Fixed-width char array keeps keys in pure .rodata with zero PIE .rela.dyn entries.
+    static const char k_keys[5][14] = {
+        "MemTotal:", "MemAvailable:", "MemFree:", "Buffers:", "Cached:",
+    };
     if (!buf || !used_mb || !total_mb) return false;
-    uint64_t total_kb = 0, avail_kb = 0, free_kb = 0, buf_kb = 0, cache_kb = 0;
-    bool has_total = false, has_avail = false;
+    uint64_t vals[5] = { 0 };
+    uint8_t seen = 0;
 
-    const char *p = buf;
-    while (*p) {
-        const char *rest = NULL;
-        uint64_t v = 0;
-        if (has_prefix(p, "MemTotal:", &rest) && parse_u64(rest, &v)) {
-            total_kb = v;
-            has_total = true;
-        } else if (has_prefix(p, "MemAvailable:", &rest) && parse_u64(rest, &v)) {
-            avail_kb = v;
-            has_avail = true;
-        } else if (has_prefix(p, "MemFree:", &rest) && parse_u64(rest, &v)) {
-            free_kb = v;
-        } else if (has_prefix(p, "Buffers:", &rest) && parse_u64(rest, &v)) {
-            buf_kb = v;
-        } else if (has_prefix(p, "Cached:", &rest) && parse_u64(rest, &v)) {
-            cache_kb = v;
+    for (const char *p = buf; *p;) {
+        for (size_t i = 0; i < 5u; ++i) {
+            const char *rest = NULL;
+            if (has_prefix(p, k_keys[i], &rest) && parse_u64(rest, &vals[i])) {
+                seen |= (uint8_t)(1u << i);
+                break;
+            }
         }
+        if ((seen & 3u) == 3u) break;
         while (*p && *p != '\n') ++p;
         if (*p == '\n') ++p;
     }
-    if (!has_total || total_kb == 0u) return false;
+    if (!(seen & 1u) || vals[0] == 0u) return false;
 
-    uint64_t avail = avail_kb;
-    if (!has_avail) {
-        avail = free_kb;
-        avail = (buf_kb <= UINT64_MAX - avail) ? (avail + buf_kb) : UINT64_MAX;
-        avail = (cache_kb <= UINT64_MAX - avail) ? (avail + cache_kb) : UINT64_MAX;
+    uint64_t avail = vals[1];
+    if (!(seen & 2u)) {
+        avail = vals[2];
+        avail = (vals[3] <= UINT64_MAX - avail) ? (avail + vals[3]) : UINT64_MAX;
+        avail = (vals[4] <= UINT64_MAX - avail) ? (avail + vals[4]) : UINT64_MAX;
     }
-    uint64_t used_kb = (avail < total_kb) ? (total_kb - avail) : 0u;
+    uint64_t used_kb = (avail < vals[0]) ? (vals[0] - avail) : 0u;
     *used_mb = kb_to_mb(used_kb);
-    *total_mb = kb_to_mb(total_kb);
+    *total_mb = kb_to_mb(vals[0]);
     return true;
 }
 
@@ -293,14 +273,13 @@ void render_overlay_line(uint32_t *pixels, uint8_t *row_buf, int stride, int w, 
     size_t s = (size_t)stride;
     size_t ww = (size_t)w;
     size_t hh = (size_t)h;
-    for (size_t y = 0; y < hh; ++y) {
-        uint32_t *row = pixels + y * s;
-        for (size_t x = 0; x < ww; ++x) row[x] = 0u;
-    }
+    for (size_t y = 0; y < hh; ++y) memset(pixels + y * s, 0, ww * sizeof(uint32_t));
 
     int text_w = measure_overlay_line_px(utf8);
-    int x = (w > text_w) ? ((w - text_w) / 2) : 0;
+    if (text_w <= 0) return;
+    int x0 = (w > text_w) ? ((w - text_w) / 2) : 0;
     int y0 = (h > OVERLAY_GLYPH_H) ? ((h - OVERLAY_GLYPH_H) / 2) : 0;
+    int x = x0;
     const char *p = utf8;
     uint8_t code;
     while ((code = next_glyph_code(&p)) != 0) {
@@ -315,7 +294,7 @@ void render_overlay_line(uint32_t *pixels, uint8_t *row_buf, int stride, int w, 
                 for (int gx = 0; gx < OVERLAY_GLYPH_W; ++gx) {
                     int px = x + gx;
                     if (px >= 0 && px < w && (bits & (1u << (OVERLAY_GLYPH_W - 1 - gx)))) {
-                        dst[px] = 255u;
+                        dst[px] = 1u;
                     }
                 }
             }
@@ -323,14 +302,26 @@ void render_overlay_line(uint32_t *pixels, uint8_t *row_buf, int stride, int w, 
         x += OVERLAY_GLYPH_ADV;
     }
 
-    for (size_t i = 0; i < ww; ++i) row_buf[i] = 0u;
-    // In-place 1-row rolling compositor: 4-neighbor rim + 1px drop shadow scaled by opacity.
-    for (size_t y = 0; y < hh; ++y) {
+    uint32_t op = opacity;
+    uint32_t px_fg = (op << 24) | (op << 16) | (op << 8) | op;
+    uint32_t px_drop = ((((255u * 215u) >> 8) * op + 127u) / 255u) << 24;
+    uint32_t px_edge = ((((255u * 130u) >> 8) * op + 127u) / 255u) << 24;
+
+    // Composite only the active text + 1px rim/drop-shadow bounding box.
+    size_t cx0 = (x0 > 0) ? (size_t)(x0 - 1) : 0u;
+    size_t rx = (size_t)x0 + (size_t)text_w + 1u;
+    size_t cx1 = (rx < ww) ? rx : ww;
+    size_t cy0 = (y0 > 0) ? (size_t)(y0 - 1) : 0u;
+    size_t ry = (size_t)y0 + (size_t)OVERLAY_GLYPH_H + 1u;
+    size_t cy1 = (ry < hh) ? ry : hh;
+
+    memset(row_buf + cx0, 0, cx1 - cx0);
+    for (size_t y = cy0; y < cy1; ++y) {
         uint32_t *row = pixels + y * s;
-        const uint32_t *next = (y + 1u < hh) ? (row + s) : NULL;
+        const uint32_t *next = (y + 1u < cy1) ? (row + s) : NULL;
         uint32_t diag = 0u;
         uint32_t left = 0u;
-        for (size_t ix = 0; ix < ww; ++ix) {
+        for (size_t ix = cx0; ix < cx1; ++ix) {
             uint32_t fg = row[ix];
             uint32_t up = row_buf[ix];
             uint32_t shadow = diag;
@@ -339,20 +330,16 @@ void render_overlay_line(uint32_t *pixels, uint8_t *row_buf, int stride, int w, 
             row_buf[ix] = (uint8_t)fg;
             left = fg;
 
-            uint32_t ortho = fg;
-            if (up > ortho) ortho = up;
-            if (left_px > ortho) ortho = left_px;
-            if (next && next[ix] > ortho) ortho = next[ix];
-            if (ix + 1u < ww && row[ix + 1u] > ortho) ortho = row[ix + 1u];
-
-            uint32_t edge_a = (ortho * 130u) >> 8;
-            uint32_t drop_a = (shadow * 215u) >> 8;
-            uint32_t bg_a = (drop_a > edge_a) ? drop_a : edge_a;
-            uint32_t out_a = fg + ((bg_a * (255u - fg) + 127u) / 255u);
-
-            uint32_t a = (out_a * opacity + 127u) / 255u;
-            uint32_t c = (fg * opacity + 127u) / 255u;
-            row[ix] = (a << 24) | (c << 16) | (c << 8) | c;
+            uint32_t px = 0u;
+            if (fg) {
+                px = px_fg;
+            } else if (shadow) {
+                px = px_drop;
+            } else if (up | left_px | (next ? next[ix] : 0u) |
+                       (ix + 1u < cx1 ? row[ix + 1u] : 0u)) {
+                px = px_edge;
+            }
+            row[ix] = px;
         }
     }
 }

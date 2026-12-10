@@ -14,15 +14,11 @@ int main(void) {
     uint64_t u = 0;
     CHECK(parse_u64("  4294967296\n", &u) && u == 4294967296ULL);
     CHECK(!parse_u64("99999999999999999999999", &u));
-    CHECK(!parse_u64("-1", &u));
+    CHECK(!parse_u64("-5000", &u));
 
-    int64_t s = 0;
-    CHECK(parse_i64(" -54000", &s) && s == -54000);
-    CHECK(parse_i64("-9223372036854775808", &s) && s == INT64_MIN);
-    CHECK(!parse_i64("9223372036854775808", &s));
-
-    CHECK(millideg_to_c(54400) == 54 && millideg_to_c(54600) == 55);
-    CHECK(millideg_to_c(0) == -1 && millideg_to_c(-5000) == -1 && millideg_to_c(131000) == -1);
+    CHECK(millideg_to_c(54400u) == 54 && millideg_to_c(54600u) == 55);
+    CHECK(millideg_to_c(0u) == -1 && millideg_to_c(131000u) == -1 &&
+          millideg_to_c(UINT64_MAX) == -1);
 
     uint64_t idle = 0, total = 0;
     CHECK(parse_proc_stat("cpu  100 10 40 800 50 0 0 0 99 99\ncpu0 1 2 3 4\n", &idle, &total));

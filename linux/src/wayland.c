@@ -9,28 +9,34 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define WL_DISPLAY_ID          1u
-#define WL_SHM_FORMAT_ARGB8888 0u
-#define ZWLR_LAYER_OVERLAY     3u
-#define ZWLR_ANCHOR_TOP        1u
-#define ZWLR_KB_NONE           0u
+enum {
+    WL_DISPLAY_ID          = 1, WL_SHM_FORMAT_ARGB8888 = 0,
+    ZWLR_LAYER_OVERLAY     = 3, ZWLR_ANCHOR_TOP        = 1, ZWLR_KB_NONE      = 0,
+    OP_DISPLAY_SYNC        = 0, OP_DISPLAY_GET_REGISTRY = 1, EV_DISPLAY_ERROR  = 0,
+    OP_REGISTRY_BIND       = 0, EV_REGISTRY_GLOBAL      = 0, EV_CALLBACK_DONE  = 0,
+    OP_COMP_CREATE_SURF    = 0, OP_COMP_CREATE_REGION   = 1, OP_REGION_DESTROY = 0,
+    OP_SHM_CREATE_POOL     = 0, OP_POOL_CREATE_BUFFER   = 0, EV_BUF_RELEASE    = 0,
+    OP_SURF_ATTACH         = 1, OP_SURF_DAMAGE          = 2,
+    OP_SURF_SET_INPUT_REG  = 5, OP_SURF_COMMIT          = 6,
+    OP_SHELL_GET_LAYER     = 0,
+    OP_LAYER_SET_SIZE      = 0, OP_LAYER_SET_ANCHOR     = 1, OP_LAYER_SET_EXCL = 2,
+    OP_LAYER_SET_MARGIN    = 3, OP_LAYER_SET_KB         = 4, OP_LAYER_ACK_CFG  = 6,
+    EV_LAYER_CONFIGURE     = 0, EV_LAYER_CLOSED         = 1,
+};
 
-static void write_err(const char *s, size_t len) {
+static void write_err_n(const char *s, size_t len) {
     if (len == 0u) return;
     ssize_t n = write(STDERR_FILENO, s, len);
     (void)n;
 }
 
+static void write_err(const char *s) { write_err_n(s, strlen(s)); }
+
 static bool wl_send_raw(WlOverlay *wl, void *data, size_t len, int pass_fd) {
     uint8_t *p = (uint8_t *)data;
-    size_t sent = 0;
-    while (sent < len) {
+    for (size_t sent = 0; sent < len;) {
         struct iovec iov = { .iov_base = p + sent, .iov_len = len - sent };
-        struct msghdr msg;
-        memset(&msg, 0, sizeof(msg));
-        msg.msg_iov = &iov;
-        msg.msg_iovlen = 1;
-
+        struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1 };
         union {
             char           buf[CMSG_SPACE(sizeof(int))];
             struct cmsghdr align;
@@ -63,15 +69,30 @@ static bool wl_send_raw(WlOverlay *wl, void *data, size_t len, int pass_fd) {
     return true;
 }
 
-static bool wl_send_words(WlOverlay *wl, uint32_t obj, uint16_t op,
-                          const uint32_t *args, size_t nargs, int pass_fd) {
-    if (nargs > 16u) return false;
-    uint32_t pkt[18];
-    uint32_t bytes = (uint32_t)((2u + nargs) * sizeof(uint32_t));
-    pkt[0] = obj;
-    pkt[1] = (bytes << 16) | (uint32_t)op;
-    if (nargs > 0u) memcpy(&pkt[2], args, nargs * sizeof(uint32_t));
-    return wl_send_raw(wl, pkt, bytes, pass_fd);
+static void wl_pack(WlOverlay *wl, uint32_t obj, uint16_t op, const uint32_t *args, size_t n) {
+    if (wl->tx_err || n > 16u || wl->tx_len + 2u + n > 48u) {
+        wl->tx_err = true;
+        return;
+    }
+    wl->tx_buf[wl->tx_len++] = obj;
+    wl->tx_buf[wl->tx_len++] = ((uint32_t)((2u + n) * sizeof(uint32_t)) << 16) | (uint32_t)op;
+    if (n > 0u) {
+        memcpy(&wl->tx_buf[wl->tx_len], args, n * sizeof(uint32_t));
+        wl->tx_len += n;
+    }
+}
+
+static void wl_pack0(WlOverlay *wl, uint32_t obj, uint16_t op) { wl_pack(wl, obj, op, NULL, 0u); }
+static void wl_pack1(WlOverlay *wl, uint32_t obj, uint16_t op, uint32_t v) { wl_pack(wl, obj, op, &v, 1u); }
+
+static bool wl_flush(WlOverlay *wl, int pass_fd) {
+    if (wl->tx_err) {
+        wl->failed = true;
+        return false;
+    }
+    size_t bytes = wl->tx_len * sizeof(uint32_t);
+    wl->tx_len = 0;
+    return wl_send_raw(wl, wl->tx_buf, bytes, pass_fd);
 }
 
 static size_t pack_wl_str(uint32_t *dst, size_t max_words, const char *s) {
@@ -84,50 +105,50 @@ static size_t pack_wl_str(uint32_t *dst, size_t max_words, const char *s) {
     return 1u + swords;
 }
 
-static bool wl_bind_global(WlOverlay *wl, uint32_t name, const char *iface,
-                           uint32_t ver, uint32_t *out_id) {
+static void wl_pack_bind(WlOverlay *wl, uint32_t name, const char *iface,
+                         uint32_t ver, uint32_t *out_id) {
     uint32_t args[16];
     args[0] = name;
     size_t sw = pack_wl_str(&args[1], 13u, iface);
-    if (sw == 0u) return false;
+    if (sw == 0u) { wl->tx_err = true; return; }
     uint32_t id = wl->next_id++;
     args[1u + sw] = ver;
     args[2u + sw] = id;
     *out_id = id;
-    return wl_send_words(wl, wl->registry_id, 0u, args, 3u + sw, -1);
+    wl_pack(wl, wl->registry_id, OP_REGISTRY_BIND, args, 3u + sw);
 }
 
 static bool wl_configure_layer_props(WlOverlay *wl) {
     uint32_t sz[2] = { (uint32_t)OVERLAY_W, (uint32_t)OVERLAY_H };
-    uint32_t anchor = ZWLR_ANCHOR_TOP, excl = 0u, kb = ZWLR_KB_NONE;
     uint32_t margin[4] = { 0u, 0u, 0u, 0u };
-    return wl_send_words(wl, wl->layer_id, 0u, sz, 2u, -1) &&
-           wl_send_words(wl, wl->layer_id, 1u, &anchor, 1u, -1) &&
-           wl_send_words(wl, wl->layer_id, 2u, &excl, 1u, -1) &&
-           wl_send_words(wl, wl->layer_id, 3u, margin, 4u, -1) &&
-           wl_send_words(wl, wl->layer_id, 4u, &kb, 1u, -1) &&
-           wl_send_words(wl, wl->surf_id, 6u, NULL, 0u, -1);
+    wl_pack(wl, wl->layer_id, OP_LAYER_SET_SIZE, sz, 2u);
+    wl_pack1(wl, wl->layer_id, OP_LAYER_SET_ANCHOR, ZWLR_ANCHOR_TOP);
+    wl_pack1(wl, wl->layer_id, OP_LAYER_SET_EXCL, 0u);
+    wl_pack(wl, wl->layer_id, OP_LAYER_SET_MARGIN, margin, 4u);
+    wl_pack1(wl, wl->layer_id, OP_LAYER_SET_KB, ZWLR_KB_NONE);
+    wl_pack0(wl, wl->surf_id, OP_SURF_COMMIT);
+    return wl_flush(wl, -1);
 }
 
 static void wl_handle_event(WlOverlay *wl, uint32_t obj, uint16_t op,
                             const uint32_t *args, size_t nwords) {
     if (obj == WL_DISPLAY_ID) {
-        if (op == 0u && nwords >= 3u) {
+        if (op == EV_DISPLAY_ERROR && nwords >= 3u) {
             uint32_t slen = args[2];
             size_t swords = ((size_t)slen + 3u) / 4u;
-            write_err("wayland error: ", 15u);
+            write_err("wayland error: ");
             if (slen > 1u && 3u + swords <= nwords) {
-                write_err((const char *)&args[3], (size_t)(slen - 1u));
+                write_err_n((const char *)&args[3], (size_t)(slen - 1u));
             } else {
-                write_err("protocol error", 14u);
+                write_err("protocol error");
             }
-            write_err("\n", 1u);
+            write_err("\n");
             wl->failed = true;
         }
         return;
     }
 
-    if (obj == wl->registry_id && op == 0u && nwords >= 4u) {
+    if (obj == wl->registry_id && op == EV_REGISTRY_GLOBAL && nwords >= 4u) {
         uint32_t name = args[0], slen = args[1];
         size_t swords = ((size_t)slen + 3u) / 4u;
         if (slen == 0u || 2u + swords >= nwords) return;
@@ -139,27 +160,28 @@ static void wl_handle_event(WlOverlay *wl, uint32_t obj, uint16_t op,
         return;
     }
 
-    if (wl->sync_cb_id != 0u && obj == wl->sync_cb_id && op == 0u) {
+    if (wl->sync_cb_id != 0u && obj == wl->sync_cb_id && op == EV_CALLBACK_DONE) {
         wl->sync_done = true;
         return;
     }
 
     if (wl->layer_id != 0u && obj == wl->layer_id) {
-        if (op == 0u && nwords >= 3u) {
+        if (op == EV_LAYER_CONFIGURE && nwords >= 3u) {
             uint32_t serial = args[0], w = args[1], h = args[2];
             wl->draw_w = (w > 0u && w < (uint32_t)OVERLAY_W) ? (int)w : OVERLAY_W;
             wl->draw_h = (h > 0u && h < (uint32_t)OVERLAY_H) ? (int)h : OVERLAY_H;
-            if (wl_send_words(wl, wl->layer_id, 6u, &serial, 1u, -1)) {
+            wl_pack1(wl, wl->layer_id, OP_LAYER_ACK_CFG, serial);
+            if (wl_flush(wl, -1)) {
                 wl->configured = true;
                 wl->needs_redraw = true;
             }
-        } else if (op == 1u) {
+        } else if (op == EV_LAYER_CLOSED) {
             wl->closed = true;
         }
         return;
     }
 
-    if (op == 0u) {
+    if (op == EV_BUF_RELEASE) {
         if (wl->buf_id[0] != 0u && obj == wl->buf_id[0]) wl->buf_busy[0] = false;
         if (wl->buf_id[1] != 0u && obj == wl->buf_id[1]) wl->buf_busy[1] = false;
     }
@@ -176,12 +198,10 @@ static bool wl_read_events(WlOverlay *wl, bool blocking) {
             char           buf[CMSG_SPACE(sizeof(int) * 8)];
             struct cmsghdr align;
         } ctrl;
-        struct msghdr msg;
-        memset(&msg, 0, sizeof(msg));
-        msg.msg_iov = &iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = ctrl.buf;
-        msg.msg_controllen = sizeof(ctrl.buf);
+        struct msghdr msg = {
+            .msg_iov = &iov, .msg_iovlen = 1,
+            .msg_control = ctrl.buf, .msg_controllen = sizeof(ctrl.buf),
+        };
 
         ssize_t n = recvmsg(wl->fd, &msg, MSG_CMSG_CLOEXEC | (blocking ? 0 : MSG_DONTWAIT));
         if (n < 0) {
@@ -217,9 +237,9 @@ static bool wl_read_events(WlOverlay *wl, bool blocking) {
             }
             if (wl->rx_len - off < mlen) break;
 
-            uint32_t words[256];
+            uint32_t words[64];
             size_t nwords = (mlen - 8u) / 4u;
-            if (nwords <= 256u) {
+            if (nwords <= 64u) {
                 if (nwords > 0u) memcpy(words, wl->rx_buf + off + 8u, nwords * sizeof(uint32_t));
                 wl_handle_event(wl, hdr[0], op, words, nwords);
             }
@@ -236,9 +256,7 @@ static bool wl_read_events(WlOverlay *wl, bool blocking) {
 static int connect_wayland_socket(void) {
     const char *disp = getenv("WAYLAND_DISPLAY");
     if (!disp || !disp[0]) disp = "wayland-0";
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
 
     if (disp[0] == '/') {
         if (!sys_join(addr.sun_path, sizeof(addr.sun_path), disp, "")) return -1;
@@ -264,7 +282,8 @@ static bool setup_shm_buffers(WlOverlay *wl) {
 
     wl->pool_id = wl->next_id++;
     uint32_t pool_args[2] = { wl->pool_id, (uint32_t)OVERLAY_POOL_BYTES };
-    bool ok = wl_send_words(wl, wl->shm_id, 0u, pool_args, 2u, shm_fd);
+    wl_pack(wl, wl->shm_id, OP_SHM_CREATE_POOL, pool_args, 2u);
+    bool ok = wl_flush(wl, shm_fd);
     close(shm_fd);
     if (!ok) return false;
 
@@ -275,15 +294,15 @@ static bool setup_shm_buffers(WlOverlay *wl) {
             (uint32_t)OVERLAY_W, (uint32_t)OVERLAY_H,
             (uint32_t)OVERLAY_STRIDE, WL_SHM_FORMAT_ARGB8888
         };
-        if (!wl_send_words(wl, wl->pool_id, 0u, bargs, 6u, -1)) return false;
+        wl_pack(wl, wl->pool_id, OP_POOL_CREATE_BUFFER, bargs, 6u);
     }
-    return true;
+    return wl_flush(wl, -1);
 }
 
 bool wl_overlay_init(WlOverlay *wl) {
     memset(wl, 0, sizeof(*wl));
     wl->fd = connect_wayland_socket();
-    if (wl->fd < 0) { write_err("Failed to connect to Wayland display.\n", 38u); return false; }
+    if (wl->fd < 0) { write_err("Failed to connect to Wayland display.\n"); return false; }
     wl->next_id = 2u;
     wl->draw_w = OVERLAY_W;
     wl->draw_h = OVERLAY_H;
@@ -291,35 +310,40 @@ bool wl_overlay_init(WlOverlay *wl) {
 
     wl->registry_id = wl->next_id++;
     wl->sync_cb_id = wl->next_id++;
-    if (!wl_send_words(wl, WL_DISPLAY_ID, 1u, &wl->registry_id, 1u, -1) ||
-        !wl_send_words(wl, WL_DISPLAY_ID, 0u, &wl->sync_cb_id, 1u, -1)) goto fail;
+    wl_pack1(wl, WL_DISPLAY_ID, OP_DISPLAY_GET_REGISTRY, wl->registry_id);
+    wl_pack1(wl, WL_DISPLAY_ID, OP_DISPLAY_SYNC, wl->sync_cb_id);
+    if (!wl_flush(wl, -1)) goto fail;
     while (!wl->sync_done) {
         if (!wl_read_events(wl, true)) goto fail;
     }
     if (!wl->comp_name || !wl->shm_name || !wl->shell_name) {
-        write_err("Compositor lacks wl_compositor/wl_shm/zwlr_layer_shell_v1.\n", 59u);
+        write_err("Compositor lacks wl_compositor/wl_shm/zwlr_layer_shell_v1.\n");
         goto fail;
     }
 
-    if (!wl_bind_global(wl, wl->comp_name, "wl_compositor", 1u, &wl->comp_id) ||
-        !wl_bind_global(wl, wl->shm_name, "wl_shm", 1u, &wl->shm_id) ||
-        !wl_bind_global(wl, wl->shell_name, "zwlr_layer_shell_v1", 1u, &wl->shell_id) ||
-        !setup_shm_buffers(wl)) goto fail;
+    const struct { uint32_t name; const char *iface; uint32_t *out_id; } globals[] = {
+        { wl->comp_name, "wl_compositor", &wl->comp_id },
+        { wl->shm_name, "wl_shm", &wl->shm_id },
+        { wl->shell_name, "zwlr_layer_shell_v1", &wl->shell_id },
+    };
+    for (size_t i = 0; i < 3u; ++i) {
+        wl_pack_bind(wl, globals[i].name, globals[i].iface, 1u, globals[i].out_id);
+    }
+    if (!wl_flush(wl, -1) || !setup_shm_buffers(wl)) goto fail;
 
     wl->surf_id = wl->next_id++;
     uint32_t reg_id = wl->next_id++;
-    if (!wl_send_words(wl, wl->comp_id, 0u, &wl->surf_id, 1u, -1) ||
-        !wl_send_words(wl, wl->comp_id, 1u, &reg_id, 1u, -1) ||
-        // Empty wl_region makes the surface completely click-through on KWin/wlroots.
-        !wl_send_words(wl, wl->surf_id, 5u, &reg_id, 1u, -1) ||
-        !wl_send_words(wl, reg_id, 0u, NULL, 0u, -1)) goto fail;
-
     wl->layer_id = wl->next_id++;
     uint32_t ls_args[12] = { wl->layer_id, wl->surf_id, 0u, ZWLR_LAYER_OVERLAY };
     size_t sw = pack_wl_str(&ls_args[4], 8u, "resource-usage");
-    if (sw == 0u ||
-        !wl_send_words(wl, wl->shell_id, 0u, ls_args, 4u + sw, -1) ||
-        !wl_configure_layer_props(wl)) goto fail;
+    if (sw == 0u) goto fail;
+    wl_pack1(wl, wl->comp_id, OP_COMP_CREATE_SURF, wl->surf_id);
+    wl_pack1(wl, wl->comp_id, OP_COMP_CREATE_REGION, reg_id);
+    // Empty wl_region makes the surface completely click-through on KWin/wlroots.
+    wl_pack1(wl, wl->surf_id, OP_SURF_SET_INPUT_REG, reg_id);
+    wl_pack0(wl, reg_id, OP_REGION_DESTROY);
+    wl_pack(wl, wl->shell_id, OP_SHELL_GET_LAYER, ls_args, 4u + sw);
+    if (!wl_flush(wl, -1) || !wl_configure_layer_props(wl)) goto fail;
     return true;
 
 fail:
@@ -336,8 +360,9 @@ bool wl_overlay_set_visible(WlOverlay *wl, bool show) {
     wl->needs_redraw = false;
     if (!show) {
         uint32_t attach[3] = { 0u, 0u, 0u };
-        return wl_send_words(wl, wl->surf_id, 1u, attach, 3u, -1) &&
-               wl_send_words(wl, wl->surf_id, 6u, NULL, 0u, -1);
+        wl_pack(wl, wl->surf_id, OP_SURF_ATTACH, attach, 3u);
+        wl_pack0(wl, wl->surf_id, OP_SURF_COMMIT);
+        return wl_flush(wl, -1);
     }
     return wl_configure_layer_props(wl);
 }
@@ -352,22 +377,17 @@ bool wl_overlay_present(WlOverlay *wl, const char *utf8) {
 
     uint32_t attach[3] = { wl->buf_id[slot], 0u, 0u };
     uint32_t damage[4] = { 0u, 0u, (uint32_t)wl->draw_w, (uint32_t)wl->draw_h };
-    if (!wl_send_words(wl, wl->surf_id, 1u, attach, 3u, -1) ||
-        !wl_send_words(wl, wl->surf_id, 2u, damage, 4u, -1) ||
-        !wl_send_words(wl, wl->surf_id, 6u, NULL, 0u, -1)) return false;
+    wl_pack(wl, wl->surf_id, OP_SURF_ATTACH, attach, 3u);
+    wl_pack(wl, wl->surf_id, OP_SURF_DAMAGE, damage, 4u);
+    wl_pack0(wl, wl->surf_id, OP_SURF_COMMIT);
+    if (!wl_flush(wl, -1)) return false;
     wl->buf_busy[slot] = true;
     wl->needs_redraw = false;
     return true;
 }
 
 void wl_overlay_shutdown(WlOverlay *wl) {
-    if (wl->fd >= 0 && !wl->failed && !wl->closed) {
-        if (wl->layer_id)  (void)wl_send_words(wl, wl->layer_id, 7u, NULL, 0u, -1);
-        if (wl->surf_id)   (void)wl_send_words(wl, wl->surf_id, 0u, NULL, 0u, -1);
-        if (wl->buf_id[0]) (void)wl_send_words(wl, wl->buf_id[0], 0u, NULL, 0u, -1);
-        if (wl->buf_id[1]) (void)wl_send_words(wl, wl->buf_id[1], 0u, NULL, 0u, -1);
-        if (wl->pool_id)   (void)wl_send_words(wl, wl->pool_id, 1u, NULL, 0u, -1);
-    }
+    // Closing the Wayland socket automatically destroys all client objects in the compositor.
     if (wl->shm_pixels) { munmap(wl->shm_pixels, OVERLAY_POOL_BYTES); wl->shm_pixels = NULL; }
     if (wl->fd >= 0) { close(wl->fd); wl->fd = -1; }
 }
