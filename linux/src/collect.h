@@ -4,7 +4,7 @@
 #include "core.h"
 
 #define OVERLAY_W          464
-#define OVERLAY_H          14
+#define OVERLAY_H          12
 #define OVERLAY_STRIDE     (OVERLAY_W * 4)
 #define OVERLAY_SLOT_BYTES (OVERLAY_STRIDE * OVERLAY_H)
 #define OVERLAY_POOL_BYTES (OVERLAY_SLOT_BYTES * 2)

@@ -6,9 +6,9 @@
 #include <stdint.h>
 
 #define OVERLAY_GLYPH_W   5
-#define OVERLAY_GLYPH_H   9
+#define OVERLAY_GLYPH_H   8
 #define OVERLAY_GLYPH_ADV 7
-#define OVERLAY_ALPHA     204u // Permanent 80% opacity.
+#define OVERLAY_ALPHA     191u // Permanent 75% opacity.
 
 typedef struct {
     uint8_t  cpu_pct;

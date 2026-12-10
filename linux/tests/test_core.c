@@ -50,16 +50,16 @@ int main(void) {
     }
     CHECK(measure_overlay_line_px("CPU 54\xC2\xB0") == 47);
 
-    uint32_t px[9 * 13];
+    uint32_t px[9 * 12];
     uint8_t rb[9];
-    render_overlay_line(px, rb, 9, 9, 13, "|", 255u);
+    render_overlay_line(px, rb, 9, 9, 12, "|", 255u);
     CHECK(px[6 * 9 + 4] == 0xFFFFFFFFu && px[6 * 9 + 3] == 0x81000000u &&
-          px[6 * 9 + 5] == 0xD6000000u && px[11 * 9 + 5] == 0xD6000000u && px[0] == 0u);
-    render_overlay_line(px, rb, 9, 9, 13, "|", OVERLAY_ALPHA);
-    CHECK(px[6 * 9 + 4] == 0xCCCCCCCCu && px[6 * 9 + 3] == 0x67000000u &&
-          px[6 * 9 + 5] == 0xAB000000u && px[11 * 9 + 5] == 0xAB000000u && px[0] == 0u);
-    render_overlay_line(NULL, rb, 9, 9, 13, "|", OVERLAY_ALPHA);
-    render_overlay_line(px, rb, 9, -1, 13, "|", OVERLAY_ALPHA);
+          px[6 * 9 + 5] == 0xD6000000u && px[10 * 9 + 5] == 0xD6000000u && px[0] == 0u);
+    render_overlay_line(px, rb, 9, 9, 12, "|", OVERLAY_ALPHA);
+    CHECK(px[6 * 9 + 4] == 0xBFBFBFBFu && px[6 * 9 + 3] == 0x61000000u &&
+          px[6 * 9 + 5] == 0xA0000000u && px[10 * 9 + 5] == 0xA0000000u && px[0] == 0u);
+    render_overlay_line(NULL, rb, 9, 9, 12, "|", OVERLAY_ALPHA);
+    render_overlay_line(px, rb, 9, -1, 12, "|", OVERLAY_ALPHA);
 
     puts("All unit tests passed.");
     return 0;

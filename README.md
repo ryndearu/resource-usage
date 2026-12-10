@@ -1,6 +1,6 @@
 # resource-usage
 
-Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center at `80%` opacity on Windows 10/11 (x64) and Linux Wayland (`linux/`). Written in pure C11 with zero third-party dependencies.
+Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center on Windows 10/11 (x64, `80%` opacity) and Linux Wayland (`linux/`, `75%` opacity). Written in pure C11 with zero third-party dependencies.
 
 ```text
 CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
