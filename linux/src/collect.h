@@ -76,6 +76,7 @@ typedef struct {
     bool      buf_busy[2];
     uint32_t *shm_pixels;
     int       draw_w, draw_h;
+    int       dmg_x0, dmg_x1;
     bool      sync_done;
     bool      visible, configured, needs_redraw;
     bool      closed, failed;

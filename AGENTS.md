@@ -20,7 +20,7 @@
 - No mutable globals or static constructors (collector and UI state live inside owner structs).
 - Use exhaustive enum `switch` without `default:` (handle invalid values after the `switch`).
 - Check allocation, syscall, and OS library return values; use bounded string/memory ops only (`memcpy`, never `sprintf`/`strcpy`); guard integer/size arithmetic against overflow.
-- Keep steady-state `2000 ms` ticks allocation-free on a single thread (`WM_TIMER` on Windows, `poll()` + `timerfd` on Linux); stop/disarm the timer when hidden (`0%` CPU).
+- Keep steady-state ticks allocation-free on a single thread (`2000 ms` `WM_TIMER` on Windows, `1500 ms` `poll()` + `timerfd` on Linux); stop/disarm the timer when hidden (`0%` CPU).
 - Keep unit tests minimal in `tests/test_core.c` and `linux/tests/test_core.c`; run test, UBSan, and release builds after changes.
 
 ## Architecture Notes
@@ -37,5 +37,5 @@
 - `linux/src/collect.h`: shared stack `DirIter`, Linux telemetry (`Collector`, `GpuCollector`), and Wayland overlay (`WlOverlay`, `464x12` double buffer) structs and prototypes.
 - `linux/src/collect.c`: stack-buffered `getdents64` `DirIter` (zero `opendir` heap), cached-fd `/proc/stat`, `/proc/meminfo` (`pread` offset `0`), and label-first unprivileged `/sys/class/hwmon` CPU temp discovery (`k10temp`/`zenpower`/`zenpower3`/`coretemp`/`x86_pkg_temp`/`acpitz`).
 - `linux/src/collect_gpu.c`: NVIDIA (`/dev/nvidiactl`/`/sys/module/nvidia`-guarded `dlopen("libnvidia-ml.so.1")` NVML) and single-pass `/sys/class/drm` AMD (`amdgpu` sysfs + `hwmon`, preferring discrete VRAM) and Intel (`xe`/`i915` idle residency + `hwmon`) GPU telemetry.
-- `linux/src/wayland.c`: zero-dependency Wayland + `zwlr_layer_shell_v1` wire protocol client over Unix sockets with named protocol opcodes and batched `tx_buf` `MSG_DONTWAIT` `sendmsg` (`SCM_RIGHTS` `memfd_create` double-buffered `464x12` `wl_shm`, `ZWLR_LAYER_OVERLAY`, `ANCHOR_TOP`, `exclusive_zone = 0`, empty `wl_region` click-through, unmap/remap hide/show).
-- `linux/src/main.c`: true zero-heap/zero-`stdio` entry (`0` `[heap]` VMAs, `WlOverlay` and `Collector` on stack), `$XDG_RUNTIME_DIR/resource-usage.lock` single-instance `flock`, `PR_SET_TIMERSLACK` coalescing, and `poll()` + `timerfd` (`2000 ms`, disarmed when hidden) + `signalfd` (`SIGUSR1` toggle, `SIGTERM`/`SIGINT` exit).
+- `linux/src/wayland.c`: zero-dependency Wayland + `zwlr_layer_shell_v1` wire protocol client over Unix sockets with named protocol opcodes, batched `tx_buf` `MSG_DONTWAIT` `sendmsg`, and dirty-bbox `wl_surface::damage` (`SCM_RIGHTS` `memfd_create` double-buffered `464x12` `wl_shm`, `ZWLR_LAYER_OVERLAY`, `ANCHOR_TOP`, `2px` top margin, `exclusive_zone = 0`, empty `wl_region` click-through, unmap/remap hide/show).
+- `linux/src/main.c`: true zero-heap/zero-`stdio` entry (`0` `[heap]` VMAs, `WlOverlay` and `Collector` on stack), `$XDG_RUNTIME_DIR/resource-usage.lock` single-instance `flock`, `PR_SET_TIMERSLACK` (`150 ms`) coalescing, and `poll()` + `timerfd` (`1500 ms`, disarmed when hidden) + `signalfd` (`SIGUSR1` toggle, `SIGTERM`/`SIGINT` exit).

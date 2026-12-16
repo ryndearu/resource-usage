@@ -9,8 +9,8 @@ CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
 ## Highlights
 
 - **Zero third-party dependencies:** Talks directly to the Wayland compositor over `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` (`wl_compositor`, `wl_shm` via `memfd_create`, `zwlr_layer_shell_v1`) and rasterizes the metric charset from a 192-byte embedded `5×8` monospace glyph bitmap with 1px outline rim + drop shadow. Links only `libc` (`dlopen("libnvidia-ml.so.1")` at runtime for NVIDIA).
-- **Minimal footprint:** ~22 KB stripped ELF (`0` `.data.rel.ro`, `0` heap VMAs / ~181 KB PSS), zero `malloc`/`calloc`/`opendir`/`stdio` usage, single-threaded `poll()` loop (`timerfd` at `2000 ms` with `50 ms` timer slack + `signalfd` + Wayland fd), timer disarmed when hidden (`0%` CPU), and double-buffered `464×12` `wl_shm` surface (`~44 KB`).
-- **Unobtrusive UI:** `ZWLR_LAYER_OVERLAY`, top-center anchored (`exclusive_zone = 0` respects top panels), empty `wl_region` click-through, `keyboard_interactivity = NONE`, permanent `75%` opacity.
+- **Minimal footprint:** ~22 KB stripped ELF (`0` `.data.rel.ro`, `0` heap VMAs / ~181 KB PSS), zero `malloc`/`calloc`/`opendir`/`stdio` usage, single-threaded `poll()` loop (`timerfd` at `1500 ms` with `150 ms` timer slack + `signalfd` + Wayland fd), timer disarmed when hidden (`0%` CPU), and double-buffered `464×12` `wl_shm` surface (`~44 KB`, dirty-bbox damage).
+- **Unobtrusive UI:** `ZWLR_LAYER_OVERLAY`, top-center anchored with `2px` top margin (`exclusive_zone = 0` respects top panels), empty `wl_region` click-through, `keyboard_interactivity = NONE`, permanent `75%` opacity.
 - **Metrics (no root required):**
   - **CPU % & RAM GB:** Cached `/proc/stat` and `/proc/meminfo` (`pread` at offset `0`).
   - **CPU Temp:** Auto-discovers `/sys/class/hwmon` (`k10temp`/`zenpower`/`zenpower3` preferring `Tdie`/`Tctl`, `coretemp` preferring `Package id 0`, or `x86_pkg_temp`/`acpitz` fallback). Automatically omitted if no sensor exists.

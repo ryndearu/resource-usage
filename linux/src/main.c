@@ -12,15 +12,16 @@
 #include <sys/timerfd.h>
 #include <unistd.h>
 
-#define OVERLAY_POLL_SEC 2
-#define LINE_BUF_CAP     96
+#define OVERLAY_POLL_MS 1500
+#define LINE_BUF_CAP    96
 
 static bool set_poll_timer(int tfd, bool active) {
     struct itimerspec its;
     memset(&its, 0, sizeof(its));
     if (active) {
-        its.it_value.tv_sec = OVERLAY_POLL_SEC;
-        its.it_interval.tv_sec = OVERLAY_POLL_SEC;
+        its.it_value.tv_sec = OVERLAY_POLL_MS / 1000;
+        its.it_value.tv_nsec = (OVERLAY_POLL_MS % 1000) * 1000000L;
+        its.it_interval = its.it_value;
     }
     return timerfd_settime(tfd, 0, &its, NULL) == 0;
 }
@@ -73,8 +74,8 @@ int main(void) {
         return 1;
     }
 
-    // Coarser timer slack lets the kernel coalesce 2s wakeups for deeper CPU C-states.
-    (void)prctl(PR_SET_TIMERSLACK, 50000000L, 0, 0, 0);
+    // 150 ms slack (1500 / 10) lets the kernel coalesce wakeups for deeper CPU C-states.
+    (void)prctl(PR_SET_TIMERSLACK, 150000000L, 0, 0, 0);
 
     collector_init(&col);
     char last_line[LINE_BUF_CAP] = { 0 };

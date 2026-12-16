@@ -120,7 +120,7 @@ static void wl_pack_bind(WlOverlay *wl, uint32_t name, const char *iface,
 
 static bool wl_configure_layer_props(WlOverlay *wl) {
     uint32_t sz[2] = { (uint32_t)OVERLAY_W, (uint32_t)OVERLAY_H };
-    uint32_t margin[4] = { 0u, 0u, 0u, 0u };
+    uint32_t margin[4] = { 2u, 0u, 0u, 0u };
     wl_pack(wl, wl->layer_id, OP_LAYER_SET_SIZE, sz, 2u);
     wl_pack1(wl, wl->layer_id, OP_LAYER_SET_ANCHOR, ZWLR_ANCHOR_TOP);
     wl_pack1(wl, wl->layer_id, OP_LAYER_SET_EXCL, 0u);
@@ -170,6 +170,7 @@ static void wl_handle_event(WlOverlay *wl, uint32_t obj, uint16_t op,
             uint32_t serial = args[0], w = args[1], h = args[2];
             wl->draw_w = (w > 0u && w < (uint32_t)OVERLAY_W) ? (int)w : OVERLAY_W;
             wl->draw_h = (h > 0u && h < (uint32_t)OVERLAY_H) ? (int)h : OVERLAY_H;
+            wl->dmg_x0 = 0; wl->dmg_x1 = OVERLAY_W;
             wl_pack1(wl, wl->layer_id, OP_LAYER_ACK_CFG, serial);
             if (wl_flush(wl, -1)) {
                 wl->configured = true;
@@ -305,8 +306,7 @@ bool wl_overlay_init(WlOverlay *wl) {
     wl->fd = connect_wayland_socket();
     if (wl->fd < 0) { write_err("Failed to connect to Wayland display.\n"); return false; }
     wl->next_id = 2u;
-    wl->draw_w = OVERLAY_W;
-    wl->draw_h = OVERLAY_H;
+    wl->draw_w = wl->dmg_x1 = OVERLAY_W; wl->draw_h = OVERLAY_H;
     wl->visible = true;
 
     wl->registry_id = wl->next_id++;
@@ -357,8 +357,7 @@ bool wl_overlay_dispatch(WlOverlay *wl) { return wl_read_events(wl, false); }
 bool wl_overlay_set_visible(WlOverlay *wl, bool show) {
     if (show == wl->visible) return true;
     wl->visible = show;
-    wl->configured = false;
-    wl->needs_redraw = false;
+    wl->configured = false; wl->needs_redraw = false;
     if (!show) {
         uint32_t attach[3] = { 0u, 0u, 0u };
         wl_pack(wl, wl->surf_id, OP_SURF_ATTACH, attach, 3u);
@@ -374,17 +373,22 @@ bool wl_overlay_present(WlOverlay *wl, const char *utf8) {
     if (slot == 2u) return false;
 
     uint32_t *dst = wl->shm_pixels + slot * (size_t)(OVERLAY_W * OVERLAY_H);
-    if (wl->draw_w < OVERLAY_W || wl->draw_h < OVERLAY_H) memset(dst, 0, OVERLAY_SLOT_BYTES);
+    bool shrunk = (wl->draw_w < OVERLAY_W || wl->draw_h < OVERLAY_H);
+    if (shrunk) memset(dst, 0, OVERLAY_SLOT_BYTES);
     render_overlay_line(dst, wl->row_buf, OVERLAY_W, wl->draw_w, wl->draw_h, utf8, OVERLAY_ALPHA);
 
+    int tw = measure_overlay_line_px(utf8), x0 = (wl->draw_w > tw) ? ((wl->draw_w - tw) / 2) : 0;
+    int cx0 = shrunk ? 0 : ((x0 > 0) ? (x0 - 1) : 0);
+    int cx1 = shrunk ? OVERLAY_W : ((x0 + tw + 1 < wl->draw_w) ? (x0 + tw + 1) : wl->draw_w);
+    int dx0 = (cx0 < wl->dmg_x0) ? cx0 : wl->dmg_x0, dx1 = (cx1 > wl->dmg_x1) ? cx1 : wl->dmg_x1;
     uint32_t attach[3] = { wl->buf_id[slot], 0u, 0u };
-    uint32_t damage[4] = { 0u, 0u, (uint32_t)OVERLAY_W, (uint32_t)OVERLAY_H };
+    uint32_t damage[4] = { (uint32_t)dx0, shrunk ? 0u : 1u, (uint32_t)(dx1 - dx0),
+                           (uint32_t)(shrunk ? OVERLAY_H : (OVERLAY_GLYPH_H + 2)) };
     wl_pack(wl, wl->surf_id, OP_SURF_ATTACH, attach, 3u);
     wl_pack(wl, wl->surf_id, OP_SURF_DAMAGE, damage, 4u);
     wl_pack0(wl, wl->surf_id, OP_SURF_COMMIT);
     if (!wl_flush(wl, -1)) return false;
-    wl->buf_busy[slot] = true;
-    wl->needs_redraw = false;
+    wl->dmg_x0 = cx0; wl->dmg_x1 = cx1; wl->buf_busy[slot] = true; wl->needs_redraw = false;
     return true;
 }
 
