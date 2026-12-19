@@ -27,14 +27,14 @@ case "$MODE" in
         # shellcheck disable=SC2086
         $COMPILER $COMMON -O1 -g -UNDEBUG \
             -fsanitize=undefined -fno-sanitize-recover=all \
-            -Isrc tests/test_core.c src/core.c -o build-san/test_core
+            -Isrc tests/test_core.c src/core.c src/render.c -o build-san/test_core
         ./build-san/test_core
         ;;
     --test|-Test)
         mkdir -p build
         # shellcheck disable=SC2086
         $COMPILER $COMMON -O1 -UNDEBUG \
-            -Isrc tests/test_core.c src/core.c -o build/test_core
+            -Isrc tests/test_core.c src/core.c src/render.c -o build/test_core
         ./build/test_core
         ;;
     release)
@@ -43,7 +43,8 @@ case "$MODE" in
         $COMPILER $COMMON -Os -flto -fomit-frame-pointer -fno-ident \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -ffunction-sections -fdata-sections -Isrc \
-            src/core.c src/collect.c src/collect_gpu.c src/wayland.c src/main.c \
+            src/core.c src/render.c src/collect.c src/collect_gpu.c \
+            src/wayland_wire.c src/wayland.c src/main.c \
             -o build/resource-usage \
             -Wl,--gc-sections,--as-needed,--hash-style=gnu,--build-id=none,-z,noseparate-code,-s -ldl
         if command -v strip >/dev/null 2>&1; then

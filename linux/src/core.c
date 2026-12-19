@@ -1,345 +1,311 @@
 #include "core.h"
-#include <string.h>
 
 typedef struct {
     char  *buf;
-    size_t cap, len;
+    size_t cap;
+    size_t len;
 } StrBuf;
 
-typedef struct {
-    uint8_t ch;
-    uint8_t rows[OVERLAY_GLYPH_H];
-} Glyph;
-
-// Crisp 5x8 monospace bitmaps (bit 4 = leftmost pixel) covering the metric charset.
-static const Glyph k_glyphs[] = {
-    { '0', { 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x11, 0x0E } },
-    { '1', { 0x04, 0x0C, 0x14, 0x04, 0x04, 0x04, 0x04, 0x1F } },
-    { '2', { 0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F } },
-    { '3', { 0x0E, 0x11, 0x01, 0x06, 0x01, 0x01, 0x11, 0x0E } },
-    { '4', { 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02, 0x02 } },
-    { '5', { 0x1F, 0x10, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E } },
-    { '6', { 0x0E, 0x11, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E } },
-    { '7', { 0x1F, 0x01, 0x02, 0x02, 0x04, 0x04, 0x08, 0x08 } },
-    { '8', { 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x11, 0x0E } },
-    { '9', { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x11, 0x0E } },
-    { 'A', { 0x04, 0x0A, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 } },
-    { 'C', { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x10, 0x11, 0x0E } },
-    { 'G', { 0x0E, 0x11, 0x10, 0x10, 0x13, 0x11, 0x11, 0x0E } },
-    { 'M', { 0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11, 0x11 } },
-    { 'P', { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10, 0x10 } },
-    { 'R', { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11, 0x11 } },
-    { 'U', { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E } },
-    { 'V', { 0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x0A, 0x04 } },
-    { '%', { 0x19, 0x19, 0x02, 0x04, 0x04, 0x08, 0x13, 0x13 } },
-    { 0xB0,{ 0x0C, 0x12, 0x12, 0x0C, 0x00, 0x00, 0x00, 0x00 } }, // Degree sign
-    { '|', { 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 } },
-    { '/', { 0x01, 0x01, 0x02, 0x04, 0x04, 0x08, 0x10, 0x10 } },
-    { '.', { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C } },
-    { '-', { 0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00 } },
-};
-
-static void sbuf_ch(StrBuf *b, char c) {
-    if (b->len + 1u < b->cap) b->buf[b->len++] = c;
+static uint64_t add_u64_sat(uint64_t a, uint64_t b) {
+    if (a > UINT64_MAX - b) {
+        return UINT64_MAX;
+    }
+    return a + b;
 }
 
-static void sbuf_str(StrBuf *b, const char *s) {
-    while (*s && b->len + 1u < b->cap) b->buf[b->len++] = *s++;
+static void sbuf_push_char(StrBuf *sb, char ch) {
+    if (sb->len + 1u < sb->cap) {
+        sb->buf[sb->len] = ch;
+        sb->len += 1u;
+    }
 }
 
-static void sbuf_u32(StrBuf *b, uint32_t v) {
+static void sbuf_push_str(StrBuf *sb, const char *text) {
+    while (*text != '\0' && sb->len + 1u < sb->cap) {
+        sb->buf[sb->len] = *text;
+        sb->len += 1u;
+        text += 1;
+    }
+}
+
+static void sbuf_push_u32(StrBuf *sb, uint32_t value) {
     char digits[12];
-    size_t n = 0;
+    size_t count = 0u;
     do {
-        digits[n++] = (char)('0' + (v % 10u));
-        v /= 10u;
-    } while (v > 0);
-    while (n > 0) sbuf_ch(b, digits[--n]);
-}
+        digits[count] = (char)('0' + (value % 10u));
+        count += 1u;
+        value /= 10u;
+    } while (value > 0u);
 
-static void sbuf_gb_pair(StrBuf *b, uint32_t used_mb, uint32_t total_mb) {
-    uint32_t vals[2] = { used_mb, total_mb };
-    for (size_t i = 0; i < 2; ++i) {
-        if (i > 0) sbuf_ch(b, '/');
-        uint32_t tenths = (uint32_t)(((uint64_t)vals[i] * 10u + 512u) >> 10);
-        sbuf_u32(b, tenths / 10u);
-        sbuf_ch(b, '.');
-        sbuf_ch(b, (char)('0' + (tenths % 10u)));
+    while (count > 0u) {
+        count -= 1u;
+        sbuf_push_char(sb, digits[count]);
     }
-    sbuf_ch(b, 'G');
 }
 
-static void sbuf_temp(StrBuf *b, int16_t temp_c) {
+static void sbuf_push_gib(StrBuf *sb, uint32_t mb) {
+    // Convert MiB to tenths of GiB with half-up rounding: (mb * 10 + 512) / 1024.
+    uint32_t tenths = (uint32_t)(((uint64_t)mb * 10u + 512u) >> 10);
+    sbuf_push_u32(sb, tenths / 10u);
+    sbuf_push_char(sb, '.');
+    sbuf_push_char(sb, (char)('0' + (tenths % 10u)));
+}
+
+static void sbuf_push_gb_pair(StrBuf *sb, uint32_t used_mb, uint32_t total_mb) {
+    sbuf_push_gib(sb, used_mb);
+    sbuf_push_char(sb, '/');
+    sbuf_push_gib(sb, total_mb);
+    sbuf_push_char(sb, 'G');
+}
+
+static void sbuf_push_temp(StrBuf *sb, int16_t temp_c) {
     if (temp_c >= 0) {
-        sbuf_u32(b, (uint32_t)temp_c);
+        sbuf_push_u32(sb, (uint32_t)temp_c);
     } else {
-        sbuf_str(b, "--");
+        sbuf_push_str(sb, "--");
     }
-    sbuf_str(b, "\xC2\xB0");
+    sbuf_push_str(sb, "\xC2\xB0"); // UTF-8 degree sign (U+00B0)
 }
 
-static bool has_prefix(const char *s, const char *prefix, const char **rest) {
-    while (*prefix) {
-        if (*s++ != *prefix++) return false;
+static bool has_prefix(const char *str, const char *prefix, const char **rest) {
+    while (*prefix != '\0') {
+        if (*str != *prefix) {
+            return false;
+        }
+        str += 1;
+        prefix += 1;
     }
-    *rest = s;
+    *rest = str;
     return true;
 }
 
-static const char *parse_u64_adv(const char *s, uint64_t *out) {
-    if (!s || !out) return NULL;
-    while (*s == ' ' || *s == '\t') ++s;
-    if (*s < '0' || *s > '9') return NULL;
-    uint64_t v = 0;
-    while (*s >= '0' && *s <= '9') {
-        uint64_t d = (uint64_t)(*s - '0');
-        if (v > (UINT64_MAX - d) / 10u) return NULL;
-        v = v * 10u + d;
-        ++s;
+static const char *parse_u64_advance(const char *str, uint64_t *out) {
+    if (!str || !out) {
+        return NULL;
     }
-    *out = v;
-    return s;
+    while (*str == ' ' || *str == '\t') {
+        str += 1;
+    }
+    if (*str < '0' || *str > '9') {
+        return NULL;
+    }
+
+    uint64_t value = 0u;
+    while (*str >= '0' && *str <= '9') {
+        uint64_t digit = (uint64_t)(*str - '0');
+        if (value > (UINT64_MAX - digit) / 10u) {
+            return NULL;
+        }
+        value = value * 10u + digit;
+        str += 1;
+    }
+    *out = value;
+    return str;
+}
+
+static uint32_t kb_to_mb(uint64_t kb) {
+    uint64_t mb = kb >> 10;
+    if (kb <= UINT64_MAX - 512u) {
+        mb = (kb + 512u) >> 10;
+    }
+    if (mb > UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)mb;
 }
 
 uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
                        uint64_t curr_idle, uint64_t curr_total) {
-    if (curr_total <= prev_total) return 0;
-    uint64_t d_total = curr_total - prev_total;
-    uint64_t d_idle = (curr_idle >= prev_idle) ? (curr_idle - prev_idle) : 0;
-    if (d_idle >= d_total) return 0;
-    uint64_t busy = d_total - d_idle;
+    if (curr_total <= prev_total) {
+        return 0u;
+    }
+    uint64_t delta_total = curr_total - prev_total;
+    uint64_t delta_idle = 0u;
+    if (curr_idle >= prev_idle) {
+        delta_idle = curr_idle - prev_idle;
+    }
+    if (delta_idle >= delta_total) {
+        return 0u;
+    }
+
+    uint64_t busy = delta_total - delta_idle;
     // Scale down before *100 to prevent uint64_t overflow on very large counter spans.
-    while (d_total > UINT64_MAX / 100u) {
-        d_total >>= 8;
+    while (delta_total > UINT64_MAX / 100u) {
+        delta_total >>= 8;
         busy >>= 8;
     }
-    uint64_t pct = (d_total == 0u) ? 100u : ((busy * 100u + d_total / 2u) / d_total);
-    return (pct > 100u) ? 100u : (uint8_t)pct;
+    if (delta_total == 0u) {
+        return 100u;
+    }
+
+    uint64_t pct = (busy * 100u + delta_total / 2u) / delta_total;
+    if (pct > 100u) {
+        return 100u;
+    }
+    return (uint8_t)pct;
 }
 
-bool parse_u64(const char *s, uint64_t *out) {
-    return parse_u64_adv(s, out) != NULL;
+bool parse_u64(const char *str, uint64_t *out) {
+    return parse_u64_advance(str, out) != NULL;
 }
 
 int16_t millideg_to_c(uint64_t milli_c) {
-    if (milli_c > 200000u) return -1;
-    uint64_t c = (milli_c + 500u) / 1000u;
-    return (c >= 1u && c <= 130u) ? (int16_t)c : -1;
+    if (milli_c > 200000u) {
+        return -1;
+    }
+    uint64_t celsius = (milli_c + 500u) / 1000u;
+    if (celsius < 1u || celsius > 130u) {
+        return -1;
+    }
+    return (int16_t)celsius;
 }
 
 bool parse_proc_stat(const char *buf, uint64_t *idle, uint64_t *total) {
-    const char *p = NULL;
-    if (!buf || !idle || !total || !has_prefix(buf, "cpu", &p) || (*p != ' ' && *p != '\t')) {
+    const char *cursor = NULL;
+    if (!buf || !idle || !total) {
         return false;
     }
-    uint64_t cols[8] = { 0 };
-    size_t n = 0;
-    while (n < 8u) {
-        const char *next = parse_u64_adv(p, &cols[n]);
-        if (!next) break;
-        p = next;
-        ++n;
+    if (!has_prefix(buf, "cpu", &cursor) || (*cursor != ' ' && *cursor != '\t')) {
+        return false;
     }
-    if (n < 4u) return false;
+
+    uint64_t cols[8] = { 0 };
+    size_t count = 0u;
+    while (count < 8u) {
+        const char *next = parse_u64_advance(cursor, &cols[count]);
+        if (!next) {
+            break;
+        }
+        cursor = next;
+        count += 1u;
+    }
+    if (count < 4u) {
+        return false;
+    }
+
     // Per proc(5), guest/guest_nice (cols 9..10) are already included in user/nice.
-    uint64_t sum = 0;
-    for (size_t i = 0; i < n; ++i) {
-        if (cols[i] > UINT64_MAX - sum) return false;
+    uint64_t sum = 0u;
+    for (size_t i = 0u; i < count; ++i) {
+        if (cols[i] > UINT64_MAX - sum) {
+            return false;
+        }
         sum += cols[i];
     }
-    uint64_t id = cols[3];
-    if (n > 4u) {
-        if (cols[4] > UINT64_MAX - id) return false;
-        id += cols[4];
+
+    // Per proc(5): cols[3] = idle, cols[4] = iowait.
+    uint64_t idle_ticks = cols[3];
+    if (count > 4u) {
+        if (cols[4] > UINT64_MAX - idle_ticks) {
+            return false;
+        }
+        idle_ticks += cols[4];
     }
-    *idle = id;
+
+    *idle = idle_ticks;
     *total = sum;
     return true;
 }
 
-static uint32_t kb_to_mb(uint64_t kb) {
-    uint64_t mb = (kb <= UINT64_MAX - 512u) ? ((kb + 512u) >> 10) : (kb >> 10);
-    return (mb > UINT32_MAX) ? UINT32_MAX : (uint32_t)mb;
-}
-
 bool parse_proc_meminfo(const char *buf, uint32_t *used_mb, uint32_t *total_mb) {
-    // Fixed-width char array keeps keys in pure .rodata with zero PIE .rela.dyn entries.
-    static const char k_keys[5][14] = {
-        "MemTotal:", "MemAvailable:", "MemFree:", "Buffers:", "Cached:",
+    enum {
+        MEM_TOTAL = 0,
+        MEM_AVAIL,
+        MEM_FREE,
+        MEM_BUFFERS,
+        MEM_CACHED,
+        MEM_KEY_COUNT,
     };
-    if (!buf || !used_mb || !total_mb) return false;
-    uint64_t vals[5] = { 0 };
-    uint8_t seen = 0;
 
-    for (const char *p = buf; *p;) {
-        for (size_t i = 0; i < 5u; ++i) {
+    // Fixed-width char array keeps keys in pure .rodata with zero PIE .rela.dyn entries.
+    static const char k_keys[MEM_KEY_COUNT][14] = {
+        "MemTotal:",
+        "MemAvailable:",
+        "MemFree:",
+        "Buffers:",
+        "Cached:",
+    };
+
+    if (!buf || !used_mb || !total_mb) {
+        return false;
+    }
+
+    uint64_t values[MEM_KEY_COUNT] = { 0 };
+    uint8_t seen_mask = 0u;
+    const uint8_t fast_exit_mask = (uint8_t)((1u << MEM_TOTAL) | (1u << MEM_AVAIL));
+
+    const char *cursor = buf;
+    while (*cursor != '\0') {
+        for (size_t i = 0u; i < MEM_KEY_COUNT; ++i) {
             const char *rest = NULL;
-            if (has_prefix(p, k_keys[i], &rest) && parse_u64(rest, &vals[i])) {
-                seen |= (uint8_t)(1u << i);
+            if (has_prefix(cursor, k_keys[i], &rest) && parse_u64(rest, &values[i])) {
+                seen_mask |= (uint8_t)(1u << i);
                 break;
             }
         }
-        if ((seen & 3u) == 3u) break;
-        while (*p && *p != '\n') ++p;
-        if (*p == '\n') ++p;
+        if ((seen_mask & fast_exit_mask) == fast_exit_mask) {
+            break;
+        }
+        while (*cursor != '\0' && *cursor != '\n') {
+            cursor += 1;
+        }
+        if (*cursor == '\n') {
+            cursor += 1;
+        }
     }
-    if (!(seen & 1u) || vals[0] == 0u) return false;
 
-    uint64_t avail = vals[1];
-    if (!(seen & 2u)) {
-        avail = vals[2];
-        avail = (vals[3] <= UINT64_MAX - avail) ? (avail + vals[3]) : UINT64_MAX;
-        avail = (vals[4] <= UINT64_MAX - avail) ? (avail + vals[4]) : UINT64_MAX;
+    if ((seen_mask & (1u << MEM_TOTAL)) == 0u || values[MEM_TOTAL] == 0u) {
+        return false;
     }
-    uint64_t used_kb = (avail < vals[0]) ? (vals[0] - avail) : 0u;
+
+    uint64_t avail_kb = values[MEM_AVAIL];
+    if ((seen_mask & (1u << MEM_AVAIL)) == 0u) {
+        avail_kb = add_u64_sat(values[MEM_FREE], values[MEM_BUFFERS]);
+        avail_kb = add_u64_sat(avail_kb, values[MEM_CACHED]);
+    }
+
+    uint64_t used_kb = 0u;
+    if (avail_kb < values[MEM_TOTAL]) {
+        used_kb = values[MEM_TOTAL] - avail_kb;
+    }
     *used_mb = kb_to_mb(used_kb);
-    *total_mb = kb_to_mb(vals[0]);
+    *total_mb = kb_to_mb(values[MEM_TOTAL]);
     return true;
 }
 
-size_t format_overlay_line(const Metrics *m, char *out, size_t cap) {
-    if (!m || !out || cap == 0u) return 0;
-    StrBuf b = { out, cap, 0 };
+size_t format_overlay_line(const Metrics *metrics, char *out, size_t cap) {
+    if (!metrics || !out || cap == 0u) {
+        return 0u;
+    }
+    StrBuf sb = { .buf = out, .cap = cap, .len = 0u };
 
-    sbuf_str(&b, "CPU ");
-    sbuf_u32(&b, m->cpu_pct);
-    sbuf_ch(&b, '%');
-    if (m->show_cpu_temp) {
-        sbuf_ch(&b, ' ');
-        sbuf_temp(&b, m->cpu_temp_c);
+    sbuf_push_str(&sb, "CPU ");
+    sbuf_push_u32(&sb, metrics->cpu_pct);
+    sbuf_push_char(&sb, '%');
+    if (metrics->show_cpu_temp) {
+        sbuf_push_char(&sb, ' ');
+        sbuf_push_temp(&sb, metrics->cpu_temp_c);
     }
 
-    sbuf_str(&b, " | GPU ");
-    if (m->gpu_pct >= 0) {
-        sbuf_u32(&b, (uint32_t)m->gpu_pct);
-        sbuf_ch(&b, '%');
+    sbuf_push_str(&sb, " | GPU ");
+    if (metrics->gpu_pct >= 0) {
+        sbuf_push_u32(&sb, (uint32_t)metrics->gpu_pct);
+        sbuf_push_char(&sb, '%');
     } else {
-        sbuf_str(&b, "--%");
+        sbuf_push_str(&sb, "--%");
     }
-    sbuf_ch(&b, ' ');
-    sbuf_temp(&b, m->gpu_temp_c);
+    sbuf_push_char(&sb, ' ');
+    sbuf_push_temp(&sb, metrics->gpu_temp_c);
 
-    sbuf_str(&b, " | RAM ");
-    sbuf_gb_pair(&b, m->ram_used_mb, m->ram_total_mb);
+    sbuf_push_str(&sb, " | RAM ");
+    sbuf_push_gb_pair(&sb, metrics->ram_used_mb, metrics->ram_total_mb);
 
-    sbuf_str(&b, " | VRAM ");
-    if (m->vram_used_mb >= 0 && m->vram_total_mb > 0) {
-        sbuf_gb_pair(&b, (uint32_t)m->vram_used_mb, (uint32_t)m->vram_total_mb);
+    sbuf_push_str(&sb, " | VRAM ");
+    if (metrics->vram_used_mb >= 0 && metrics->vram_total_mb > 0) {
+        sbuf_push_gb_pair(&sb, (uint32_t)metrics->vram_used_mb, (uint32_t)metrics->vram_total_mb);
     } else {
-        sbuf_str(&b, "--");
+        sbuf_push_str(&sb, "--");
     }
 
-    b.buf[b.len] = '\0';
-    return b.len;
-}
-
-static uint8_t next_glyph_code(const char **p) {
-    const unsigned char *s = (const unsigned char *)(*p);
-    if (!*s) return 0;
-    if (s[0] == 0xC2u && s[1] == 0xB0u) {
-        *p += 2;
-        return 0xB0u;
-    }
-    uint8_t c = s[0];
-    ++s;
-    // Skip any trailing UTF-8 continuation bytes so unknown multibyte glyphs occupy 1 cell.
-    while ((*s & 0xC0u) == 0x80u) ++s;
-    *p = (const char *)s;
-    return c;
-}
-
-static const uint8_t *find_glyph(uint8_t code) {
-    for (size_t i = 0; i < sizeof(k_glyphs) / sizeof(k_glyphs[0]); ++i) {
-        if (k_glyphs[i].ch == code) return k_glyphs[i].rows;
-    }
-    return NULL;
-}
-
-int measure_overlay_line_px(const char *utf8) {
-    if (!utf8) return 0;
-    int count = 0;
-    const char *p = utf8;
-    while (next_glyph_code(&p) != 0 && count < 4096) ++count;
-    if (count <= 0) return 0;
-    return count * OVERLAY_GLYPH_ADV - (OVERLAY_GLYPH_ADV - OVERLAY_GLYPH_W);
-}
-
-void render_overlay_line(uint32_t *pixels, uint8_t *row_buf, int stride, int w, int h,
-                         const char *utf8, uint8_t opacity) {
-    if (!pixels || !row_buf || !utf8 || stride <= 0 || w <= 0 || h <= 0) return;
-    if (w > stride) w = stride;
-    if ((size_t)stride > SIZE_MAX / (size_t)h / sizeof(uint32_t)) return;
-
-    size_t s = (size_t)stride;
-    size_t ww = (size_t)w;
-    size_t hh = (size_t)h;
-    for (size_t y = 0; y < hh; ++y) memset(pixels + y * s, 0, ww * sizeof(uint32_t));
-
-    int text_w = measure_overlay_line_px(utf8);
-    if (text_w <= 0) return;
-    int x0 = (w > text_w) ? ((w - text_w) / 2) : 0;
-    int y0 = (h > OVERLAY_GLYPH_H) ? ((h - OVERLAY_GLYPH_H) / 2) : 0;
-    int x = x0;
-    const char *p = utf8;
-    uint8_t code;
-    while ((code = next_glyph_code(&p)) != 0) {
-        if (x >= w) break;
-        const uint8_t *rows = find_glyph(code);
-        if (rows) {
-            for (int gy = 0; gy < OVERLAY_GLYPH_H; ++gy) {
-                int py = y0 + gy;
-                if (py < 0 || py >= h) continue;
-                uint8_t bits = rows[gy];
-                uint32_t *dst = pixels + (size_t)py * s;
-                for (int gx = 0; gx < OVERLAY_GLYPH_W; ++gx) {
-                    int px = x + gx;
-                    if (px >= 0 && px < w && (bits & (1u << (OVERLAY_GLYPH_W - 1 - gx)))) {
-                        dst[px] = 1u;
-                    }
-                }
-            }
-        }
-        x += OVERLAY_GLYPH_ADV;
-    }
-
-    uint32_t op = opacity;
-    uint32_t px_fg = (op << 24) | (op << 16) | (op << 8) | op;
-    uint32_t px_drop = ((((255u * 215u) >> 8) * op + 127u) / 255u) << 24;
-    uint32_t px_edge = ((((255u * 130u) >> 8) * op + 127u) / 255u) << 24;
-
-    // Composite only the active text + 1px rim/drop-shadow bounding box.
-    size_t cx0 = (x0 > 0) ? (size_t)(x0 - 1) : 0u;
-    size_t rx = (size_t)x0 + (size_t)text_w + 1u;
-    size_t cx1 = (rx < ww) ? rx : ww;
-    size_t cy0 = (y0 > 0) ? (size_t)(y0 - 1) : 0u;
-    size_t ry = (size_t)y0 + (size_t)OVERLAY_GLYPH_H + 1u;
-    size_t cy1 = (ry < hh) ? ry : hh;
-
-    memset(row_buf + cx0, 0, cx1 - cx0);
-    for (size_t y = cy0; y < cy1; ++y) {
-        uint32_t *row = pixels + y * s;
-        const uint32_t *next = (y + 1u < cy1) ? (row + s) : NULL;
-        uint32_t diag = 0u;
-        uint32_t left = 0u;
-        for (size_t ix = cx0; ix < cx1; ++ix) {
-            uint32_t fg = row[ix];
-            uint32_t up = row_buf[ix];
-            uint32_t shadow = diag;
-            uint32_t left_px = left;
-            diag = up;
-            row_buf[ix] = (uint8_t)fg;
-            left = fg;
-
-            uint32_t px = 0u;
-            if (fg) {
-                px = px_fg;
-            } else if (shadow) {
-                px = px_drop;
-            } else if (up | left_px | (next ? next[ix] : 0u) |
-                       (ix + 1u < cx1 ? row[ix + 1u] : 0u)) {
-                px = px_edge;
-            }
-            row[ix] = px;
-        }
-    }
+    sb.buf[sb.len] = '\0';
+    return sb.len;
 }
