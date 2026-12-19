@@ -57,7 +57,8 @@ pkill -x resource-usage         # quit
 - `src/core.{h,c}` — OS-independent `Metrics` struct, math helpers, UTF-16 formatter, and premultiplied BGRA outlined-text compositor
 - `src/collect.{h,c}` — CPU %, RAM, and PawnIO CPU temp telemetry (`Collector`)
 - `src/collect_gpu.c` — direct `gdi32.dll` `D3DKMT` GPU utilization, temperature, and VRAM telemetry
-- `src/main.c` — fixed `80%` top-center click-through layered overlay and minimal tray (`Hide/Show Overlay`, `Exit`)
+- `src/surface.{h,c}` — DPI-scaled `12px Consolas` GDI DIB surface and `UpdateLayeredWindow` presenter (`80%` opacity)
+- `src/main.c` — click-through layered window lifecycle, single-instance mutex, `2000 ms` timer, and minimal tray (`Hide/Show Overlay`, `Exit`)
 - `modules/` — official signed `AMDFamily17.bin` & `IntelMSR.bin` (`namazso/PawnIO.Modules` v0.2.12, LGPL-2.1)
 - `tests/test_core.c` — minimal unit tests for formatting, positioning, math, and pixel compositing
 - `linux/` — standalone Linux / Wayland (`zwlr_layer_shell_v1`) port; see [linux/README.md](linux/README.md)
