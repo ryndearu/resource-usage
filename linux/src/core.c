@@ -32,13 +32,6 @@ static size_t min_size(size_t a, size_t b) {
     return b;
 }
 
-static uint64_t add_u64_sat(uint64_t a, uint64_t b) {
-    if (a > UINT64_MAX - b) {
-        return UINT64_MAX;
-    }
-    return a + b;
-}
-
 static void sbuf_push_char(StrBuf *sb, char ch) {
     if (sb->len + 1u < sb->cap) {
         sb->buf[sb->len++] = ch;
@@ -88,40 +81,7 @@ static void sbuf_push_temp(StrBuf *sb, int16_t temp_c) {
     sbuf_push_str(sb, "\xC2\xB0"); // UTF-8 degree sign (U+00B0)
 }
 
-static bool has_prefix(const char *str, const char *prefix, const char **rest) {
-    while (*prefix != '\0') {
-        if (*str++ != *prefix++) {
-            return false;
-        }
-    }
-    *rest = str;
-    return true;
-}
-
-static const char *parse_u64_advance(const char *str, uint64_t *out) {
-    if (!str || !out) {
-        return NULL;
-    }
-    while (*str == ' ' || *str == '\t') {
-        ++str;
-    }
-    if (*str < '0' || *str > '9') {
-        return NULL;
-    }
-
-    uint64_t value = 0u;
-    while (*str >= '0' && *str <= '9') {
-        uint64_t digit = (uint64_t)(*str++ - '0');
-        if (value > (UINT64_MAX - digit) / 10u) {
-            return NULL;
-        }
-        value = value * 10u + digit;
-    }
-    *out = value;
-    return str;
-}
-
-static uint32_t kb_to_mb(uint64_t kb) {
+uint32_t kb_to_mb(uint64_t kb) {
     uint64_t mb = kb >> 10;
     if (kb <= UINT64_MAX - 512u) {
         mb = (kb + 512u) >> 10;
@@ -164,7 +124,26 @@ uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
 }
 
 bool parse_u64(const char *str, uint64_t *out) {
-    return parse_u64_advance(str, out) != NULL;
+    if (!str || !out) {
+        return false;
+    }
+    while (*str == ' ' || *str == '\t') {
+        ++str;
+    }
+    if (*str < '0' || *str > '9') {
+        return false;
+    }
+
+    uint64_t value = 0u;
+    while (*str >= '0' && *str <= '9') {
+        uint64_t digit = (uint64_t)(*str++ - '0');
+        if (value > (UINT64_MAX - digit) / 10u) {
+            return false;
+        }
+        value = value * 10u + digit;
+    }
+    *out = value;
+    return true;
 }
 
 int16_t millideg_to_c(uint64_t milli_c) {
@@ -176,107 +155,6 @@ int16_t millideg_to_c(uint64_t milli_c) {
         return -1;
     }
     return (int16_t)celsius;
-}
-
-bool parse_proc_stat(const char *buf, uint64_t *idle, uint64_t *total) {
-    const char *cursor = NULL;
-    if (!buf || !idle || !total) {
-        return false;
-    }
-    if (!has_prefix(buf, "cpu", &cursor) || (*cursor != ' ' && *cursor != '\t')) {
-        return false;
-    }
-
-    uint64_t cols[8] = { 0 };
-    size_t count = 0u;
-    while (count < 8u) {
-        const char *next = parse_u64_advance(cursor, &cols[count]);
-        if (!next) {
-            break;
-        }
-        cursor = next;
-        count += 1u;
-    }
-    if (count < 4u) {
-        return false;
-    }
-
-    // Per proc(5), guest/guest_nice (cols 9..10) are already included in user/nice.
-    uint64_t sum = 0u;
-    for (size_t i = 0u; i < count; ++i) {
-        if (cols[i] > UINT64_MAX - sum) {
-            return false;
-        }
-        sum += cols[i];
-    }
-
-    // Per proc(5): cols[3] = idle, cols[4] = iowait.
-    uint64_t idle_ticks = cols[3];
-    if (count > 4u) {
-        if (cols[4] > UINT64_MAX - idle_ticks) {
-            return false;
-        }
-        idle_ticks += cols[4];
-    }
-
-    *idle = idle_ticks;
-    *total = sum;
-    return true;
-}
-
-bool parse_proc_meminfo(const char *buf, uint32_t *used_mb, uint32_t *total_mb) {
-    enum { MEM_TOTAL = 0, MEM_AVAIL, MEM_FREE, MEM_BUFFERS, MEM_CACHED, MEM_KEY_COUNT };
-
-    // Fixed-width char array keeps keys in pure .rodata with zero PIE .rela.dyn entries.
-    static const char k_keys[MEM_KEY_COUNT][14] = {
-        "MemTotal:", "MemAvailable:", "MemFree:", "Buffers:", "Cached:",
-    };
-
-    if (!buf || !used_mb || !total_mb) {
-        return false;
-    }
-
-    uint64_t values[MEM_KEY_COUNT] = { 0 };
-    uint8_t seen_mask = 0u;
-    const uint8_t fast_exit_mask = (uint8_t)((1u << MEM_TOTAL) | (1u << MEM_AVAIL));
-
-    const char *cursor = buf;
-    while (*cursor != '\0') {
-        for (size_t i = 0u; i < MEM_KEY_COUNT; ++i) {
-            const char *rest = NULL;
-            if (has_prefix(cursor, k_keys[i], &rest) && parse_u64(rest, &values[i])) {
-                seen_mask |= (uint8_t)(1u << i);
-                break;
-            }
-        }
-        if ((seen_mask & fast_exit_mask) == fast_exit_mask) {
-            break;
-        }
-        while (*cursor != '\0' && *cursor != '\n') {
-            cursor += 1;
-        }
-        if (*cursor == '\n') {
-            cursor += 1;
-        }
-    }
-
-    if ((seen_mask & (1u << MEM_TOTAL)) == 0u || values[MEM_TOTAL] == 0u) {
-        return false;
-    }
-
-    uint64_t avail_kb = values[MEM_AVAIL];
-    if ((seen_mask & (1u << MEM_AVAIL)) == 0u) {
-        avail_kb = add_u64_sat(values[MEM_FREE], values[MEM_BUFFERS]);
-        avail_kb = add_u64_sat(avail_kb, values[MEM_CACHED]);
-    }
-
-    uint64_t used_kb = 0u;
-    if (avail_kb < values[MEM_TOTAL]) {
-        used_kb = values[MEM_TOTAL] - avail_kb;
-    }
-    *used_mb = kb_to_mb(used_kb);
-    *total_mb = kb_to_mb(values[MEM_TOTAL]);
-    return true;
 }
 
 size_t format_overlay_line(const Metrics *metrics, char *out, size_t cap) {

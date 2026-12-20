@@ -24,37 +24,16 @@ static void test_math_and_parsers(void) {
     CHECK(!parse_u64("99999999999999999999999", &parsed));
     CHECK(!parse_u64("-5000", &parsed));
 
+    CHECK(kb_to_mb(0u) == 0u);
+    CHECK(kb_to_mb(16384000u) == 16000u);
+    CHECK(kb_to_mb(1536u) == 2u);
+    CHECK(kb_to_mb(UINT64_MAX) == UINT32_MAX);
+
     CHECK(millideg_to_c(54400u) == 54);
     CHECK(millideg_to_c(54600u) == 55);
     CHECK(millideg_to_c(0u) == -1);
     CHECK(millideg_to_c(131000u) == -1);
     CHECK(millideg_to_c(UINT64_MAX) == -1);
-
-    uint64_t idle = 0u;
-    uint64_t total = 0u;
-    CHECK(parse_proc_stat("cpu  100 10 40 800 50 0 0 0 99 99\ncpu0 1 2 3 4\n", &idle, &total));
-    CHECK(idle == 850u);
-    CHECK(total == 1000u);
-    CHECK(!parse_proc_stat("cpu0 1 2 3 4\n", &idle, &total));
-
-    uint32_t used_mb = 0u;
-    uint32_t total_mb = 0u;
-    CHECK(parse_proc_meminfo(
-        "MemTotal:       16384000 kB\n"
-        "MemFree:         2048000 kB\n"
-        "MemAvailable:    9830400 kB\n",
-        &used_mb, &total_mb));
-    CHECK(total_mb == 16000u);
-    CHECK(used_mb == 6400u);
-
-    CHECK(parse_proc_meminfo(
-        "MemTotal:       10240000 kB\n"
-        "MemFree:         1024000 kB\n"
-        "Buffers:         1024000 kB\n"
-        "Cached:          2048000 kB\n",
-        &used_mb, &total_mb));
-    CHECK(total_mb == 10000u);
-    CHECK(used_mb == 6000u);
 }
 
 static void test_line_formatting(void) {

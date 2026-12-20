@@ -32,31 +32,41 @@ typedef int (*FnNvmlUtil)(void *, NvmlUtil *);
 typedef int (*FnNvmlTemp)(void *, unsigned int, unsigned int *);
 typedef int (*FnNvmlMem)(void *, NvmlMemory *);
 
+struct stat_info;
+struct meminfo_info;
+struct sensors_chip_name;
+struct amdgpu_device;
+
 typedef struct {
-    GpuKind        kind;
-    void          *nvml_lib;
-    void          *nvml_dev;
-    FnNvmlShutdown nvml_shutdown;
-    FnNvmlUtil     nvml_util;
-    FnNvmlTemp     nvml_temp;
-    FnNvmlMem      nvml_mem;
-    int            busy_fd;
-    int            temp_fd;
-    int            vram_used_fd;
-    int32_t        vram_total_mb;
-    uint64_t       prev_idle_ms;
-    uint64_t       prev_wall_ms;
-    bool           has_prev_intel;
+    const struct sensors_chip_name *chip;
+    int                             subfeature_nr;
+} SensorHandle;
+
+typedef struct {
+    GpuKind               kind;
+    void                 *nvml_lib;
+    void                 *nvml_dev;
+    FnNvmlShutdown        nvml_shutdown;
+    FnNvmlUtil            nvml_util;
+    FnNvmlTemp            nvml_temp;
+    FnNvmlMem             nvml_mem;
+    struct amdgpu_device *amd_dev;
+    int                   intel_idle_fd;
+    SensorHandle          temp_sensor;
+    uint64_t              prev_idle_ms;
+    uint64_t              prev_wall_ms;
+    bool                  has_prev_intel;
 } GpuCollector;
 
 typedef struct {
-    int          stat_fd;
-    int          meminfo_fd;
-    int          cpu_temp_fd;
-    uint64_t     prev_idle;
-    uint64_t     prev_total;
-    bool         has_prev_cpu;
-    GpuCollector gpu;
+    struct stat_info    *stat_info;
+    struct meminfo_info *mem_info;
+    bool                 sensors_ready;
+    SensorHandle         cpu_temp_sensor;
+    uint64_t             prev_idle;
+    uint64_t             prev_total;
+    bool                 has_prev_cpu;
+    GpuCollector         gpu;
 } Collector;
 
 struct wl_display;
@@ -91,7 +101,6 @@ typedef struct {
 } WlOverlay;
 
 bool sys_join(char *out, size_t cap, const char *a, const char *b);
-bool sys_join3(char *out, size_t cap, const char *a, const char *b, const char *c);
 
 void collector_init(Collector *collector);
 void collector_sample(Collector *collector, Metrics *metrics);

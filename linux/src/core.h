@@ -25,9 +25,8 @@ typedef struct {
 uint8_t calc_usage_pct(uint64_t prev_idle, uint64_t prev_total,
                        uint64_t curr_idle, uint64_t curr_total);
 bool parse_u64(const char *str, uint64_t *out);
+uint32_t kb_to_mb(uint64_t kb);
 int16_t millideg_to_c(uint64_t milli_c);
-bool parse_proc_stat(const char *buf, uint64_t *idle, uint64_t *total);
-bool parse_proc_meminfo(const char *buf, uint32_t *used_mb, uint32_t *total_mb);
 size_t format_overlay_line(const Metrics *metrics, char *out, size_t cap);
 
 int measure_overlay_line_px(const char *utf8);
