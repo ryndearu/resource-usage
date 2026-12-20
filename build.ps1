@@ -57,7 +57,7 @@ $releaseFlags = $common + @(
     '-ffunction-sections', '-fdata-sections', '-Isrc', '-c'
 )
 
-$sources = @('src/core.c', 'src/collect.c', 'src/collect_gpu.c', 'src/main.c')
+$sources = @('src/core.c', 'src/collect.c', 'src/main.c')
 
 $objs = @()
 foreach ($src in $sources) {
