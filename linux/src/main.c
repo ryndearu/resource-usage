@@ -144,7 +144,7 @@ int main(void) {
     while (running && !overlay.closed && !overlay.failed) {
         if (overlay.visible && overlay.configured && overlay.needs_redraw) {
             sample_and_present(&collector, &overlay, last_line, &last_len, true);
-            if (overlay.failed) {
+            if (overlay.failed || overlay.closed) {
                 break;
             }
             if (!timer_active) {
@@ -152,23 +152,31 @@ int main(void) {
             }
         }
 
+        short wl_events = 0;
+        if (!wl_overlay_prepare_poll(&overlay, &wl_events)) {
+            break;
+        }
+        if (overlay.closed || overlay.failed ||
+            (overlay.visible && overlay.configured && overlay.needs_redraw)) {
+            wl_overlay_cancel_poll(&overlay);
+            continue;
+        }
+
         enum { FD_WAYLAND = 0, FD_TIMER = 1, FD_SIGNAL = 2 };
         struct pollfd fds[3] = {
-            [FD_WAYLAND] = { .fd = overlay.fd, .events = POLLIN },
+            [FD_WAYLAND] = { .fd = overlay.fd, .events = wl_events },
             [FD_TIMER]   = { .fd = timer_fd,   .events = POLLIN },
             [FD_SIGNAL]  = { .fd = sig_fd,     .events = POLLIN },
         };
 
         if (poll(fds, 3, -1) < 0) {
+            wl_overlay_cancel_poll(&overlay);
             if (errno == EINTR) {
                 continue;
             }
             break;
         }
-        if ((fds[FD_WAYLAND].revents & POLLIN) != 0 && !wl_overlay_dispatch(&overlay)) {
-            break;
-        }
-        if ((fds[FD_WAYLAND].revents & (POLLERR | POLLHUP)) != 0) {
+        if (!wl_overlay_finish_poll(&overlay, fds[FD_WAYLAND].revents)) {
             break;
         }
 

@@ -1,6 +1,6 @@
 # resource-usage (Linux / Wayland)
 
-Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center at `75%` opacity for Wayland compositors implementing `zwlr_layer_shell_v1` (KDE Plasma 6 / KWin on CachyOS & Arch Linux, Hyprland, Sway, River, Niri, Wayfire). Written in pure C11 with zero third-party dependencies and zero heap allocations.
+Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center at `75%` opacity for Wayland compositors implementing `zwlr_layer_shell_v1` (KDE Plasma 6 / KWin on CachyOS & Arch Linux, Hyprland, Sway, River, Niri, Wayfire). Written in pure C11 using `libwayland-client` (no Qt/GTK/Cairo/Pango/FreeType).
 
 ```text
 CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
@@ -8,8 +8,8 @@ CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
 
 ## Highlights
 
-- **Zero third-party dependencies:** Talks directly to the Wayland compositor over `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` (`wl_compositor`, `wl_shm` via `memfd_create`, `zwlr_layer_shell_v1`) and rasterizes the metric charset from a 192-byte embedded `5×8` monospace glyph bitmap with 1px outline rim + drop shadow. Links only `libc` (`dlopen("libnvidia-ml.so.1")` at runtime for NVIDIA).
-- **Minimal footprint:** ~22 KB stripped ELF (`0` `.data.rel.ro`, `0` heap VMAs / ~181 KB PSS), zero `malloc`/`calloc`/`opendir`/`stdio` usage, single-threaded `poll()` loop (`timerfd` at `1000 ms` with `200 ms` timer slack + `signalfd` + Wayland fd), timer disarmed when hidden (`0%` CPU), and double-buffered `464×12` `wl_shm` surface (`~44 KB`, dirty-bbox damage).
+- **Minimal dependencies:** Uses `libwayland-client` (`wl_compositor`, `wl_shm` via `memfd_create`, inline `zwlr_layer_shell_v1` interface — no `wayland-scanner` or XML build deps) and rasterizes the metric charset from a 192-byte embedded `5×8` monospace glyph bitmap with 1px outline rim + drop shadow. Links only `libc` and `libwayland-client` (`dlopen("libnvidia-ml.so.1")` at runtime for NVIDIA).
+- **Minimal footprint:** ~27 KB stripped ELF (~249 KB PSS), zero `stdio` usage, single-threaded `poll()` loop (`timerfd` at `1000 ms` with `200 ms` timer slack + `signalfd` + Wayland fd), timer disarmed when hidden (`0%` CPU), and double-buffered `464×12` `wl_shm` surface (`~44 KB`, dirty-bbox damage).
 - **Unobtrusive UI:** `ZWLR_LAYER_OVERLAY`, top-center anchored with `2px` top margin (`exclusive_zone = 0` respects top panels), empty `wl_region` click-through, `keyboard_interactivity = NONE`, permanent `75%` opacity.
 - **Metrics (no root required):**
   - **CPU % & RAM GB:** Cached `/proc/stat` and `/proc/meminfo` (`pread` at offset `0`).
@@ -21,7 +21,7 @@ CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
 
 ## Build & Test (CachyOS / Arch Linux)
 
-Requires only a C11 compiler (`gcc`, `clang`, or `zig` — no Wayland, FreeType, Fontconfig, D-Bus, or Qt/GTK packages needed):
+Requires a C11 compiler (`gcc`, `clang`, or `zig`) and `libwayland-client` headers/library (`wayland` on Arch/CachyOS — no `wayland-scanner`, FreeType, Fontconfig, D-Bus, or Qt/GTK packages needed):
 
 ```sh
 chmod +x linux/build.sh
@@ -48,7 +48,7 @@ chmod +x linux/build.sh
 - `linux/src/core.{h,c}` — OS-independent `Metrics`, `/proc` & millidegree parsers, UTF-8 formatter, embedded `5×8` glyph bitmap, `calc_overlay_damage`, and active-bbox premultiplied ARGB8888 outlined-text compositor
 - `linux/src/collect.h` — shared Linux telemetry (`Collector`, `GpuCollector`) and `464×12` Wayland overlay structs/prototypes
 - `linux/src/collect.c` — stack-buffered `getdents64` `DirIter`, `/proc/stat`, `/proc/meminfo`, label-first `/sys/class/hwmon` CPU temp, NVIDIA (driver-guarded NVML `dlopen`), and single-pass `/sys/class/drm` AMD (`amdgpu`) / Intel (`xe`/`i915`) GPU telemetry
-- `linux/src/wayland.c` — Wayland / `zwlr_layer_shell_v1` protocol wire transport, registry/layer-shell lifecycle, `memfd_create` double-buffered `464×12` `wl_shm` setup, and surface presentation
+- `linux/src/wayland.c` — `libwayland-client` integration with inline `zwlr_layer_shell_v1` / `zwlr_layer_surface_v1` interface tables, `memfd_create` double-buffered `464×12` `wl_shm` setup, and surface presentation
 - `linux/src/main.c` — single-instance `flock` guard, `PR_SET_TIMERSLACK` coalescing, and `signalfd`/`timerfd`/`poll` event loop (`SIGUSR1` toggle, `SIGTERM`/`SIGINT` exit)
 - `linux/tests/test_core.c` — pure-C unit tests for math, parsers, formatter, and pixel compositor
 - `linux/build.sh` — POSIX shell build/test/UBSan script

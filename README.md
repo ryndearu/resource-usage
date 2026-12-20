@@ -1,6 +1,6 @@
 # resource-usage
 
-Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center on Windows 10/11 (x64, `80%` opacity) and Linux Wayland (`linux/`, `75%` opacity). Written in pure C11 with zero third-party dependencies.
+Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center on Windows 10/11 (x64, `80%` opacity, zero third-party deps) and Linux Wayland (`linux/`, `75%` opacity, `libwayland-client`). Written in pure C11.
 
 ```text
 CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
@@ -42,7 +42,7 @@ Requires portable [Zig](https://ziglang.org/) (`zig cc` targeting `x86_64-window
 
 ## Linux / Wayland
 
-A standalone pure-C11 Wayland port (`zwlr_layer_shell_v1` for KDE Plasma 6 / KWin, Hyprland, Sway, River, Niri, Wayfire) lives in [`linux/`](linux/README.md) (~22 KB stripped ELF, `0` heap VMAs / ~181 KB PSS, zero third-party deps, zero `stdio` usage, unprivileged `hwmon` CPU temp + NVIDIA/AMD/Intel GPU telemetry):
+A standalone pure-C11 Wayland port (`zwlr_layer_shell_v1` for KDE Plasma 6 / KWin, Hyprland, Sway, River, Niri, Wayfire) lives in [`linux/`](linux/README.md) (~27 KB stripped ELF, ~249 KB PSS, links `libwayland-client`, zero `stdio` usage, unprivileged `hwmon` CPU temp + NVIDIA/AMD/Intel GPU telemetry):
 
 ```sh
 ./linux/build.sh --test && ./linux/build.sh --sanitize && ./linux/build.sh
