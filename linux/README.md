@@ -1,55 +1,65 @@
-# resource-usage (Linux / Wayland)
+# resource-usage for Linux (Wayland)
 
-Minimal, always-on-top, click-through single-line resource usage overlay pinned top-center at `75%` opacity for Wayland compositors implementing `zwlr_layer_shell_v1` (KDE Plasma 6 / KWin on CachyOS & Arch Linux, Hyprland, Sway, River, Niri, Wayfire). Written in pure C11 with zero third-party dependencies and zero heap allocations.
+A tiny, click-through overlay that shows system usage in one line at the top center of your screen. It is written in pure C11 and does not need root.
 
 ```text
 CPU 20% 54° | GPU 45% 70° | RAM 7.3/9.8G | VRAM 1.2/2.0G
 ```
 
-## Highlights
+It works on Wayland compositors that support `zwlr_layer_shell_v1`, such as KDE Plasma 6, Hyprland, Sway, River, Niri, and Wayfire.
 
-- **Zero third-party dependencies:** Talks directly to the Wayland compositor over `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY` (`wl_compositor`, `wl_shm` via `memfd_create`, `zwlr_layer_shell_v1`) and rasterizes the metric charset from a 192-byte embedded `5×8` monospace glyph bitmap with 1px outline rim + drop shadow. Links only `libc` (`dlopen("libnvidia-ml.so.1")` at runtime for NVIDIA).
-- **Minimal footprint:** ~22 KB stripped ELF (`0` `.data.rel.ro`, `0` heap VMAs / ~181 KB PSS), zero `malloc`/`calloc`/`opendir`/`stdio` usage, single-threaded `poll()` loop (`timerfd` at `2000 ms` with `50 ms` timer slack + `signalfd` + Wayland fd), timer disarmed when hidden (`0%` CPU), and double-buffered `464×12` `wl_shm` surface (`~44 KB`).
-- **Unobtrusive UI:** `ZWLR_LAYER_OVERLAY`, top-center anchored (`exclusive_zone = 0` respects top panels), empty `wl_region` click-through, `keyboard_interactivity = NONE`, permanent `75%` opacity.
-- **Metrics (no root required):**
-  - **CPU % & RAM GB:** Cached `/proc/stat` and `/proc/meminfo` (`pread` at offset `0`).
-  - **CPU Temp:** Auto-discovers `/sys/class/hwmon` (`k10temp`/`zenpower`/`zenpower3` preferring `Tdie`/`Tctl`, `coretemp` preferring `Package id 0`, or `x86_pkg_temp`/`acpitz` fallback). Automatically omitted if no sensor exists.
-  - **GPU %, Temp, VRAM GB:**
-    - **NVIDIA:** Runtime `dlopen("libnvidia-ml.so.1")` (NVML), skipped unless `/dev/nvidiactl` or `/sys/module/nvidia` is present.
-    - **AMD (`amdgpu`):** `/sys/class/drm/card*/device/` (`gpu_busy_percent`, `mem_info_vram_used`/`total`, `hwmon` temp; prefers discrete GPU with largest VRAM over integrated APU).
-    - **Intel (`xe` / `i915`):** `idle_residency_ms` / `rc6_residency_ms` delta vs `CLOCK_MONOTONIC` + optional `hwmon` temp.
+## Features
 
-## Build & Test (CachyOS / Arch Linux)
+- **Small:** a ~22 KB binary with a built-in font. It links only the C library: no Wayland, Qt, GTK, or FreeType packages needed.
+- **Light:** updates every second and stops its timer when hidden.
+- **Out of the way:** 75% opacity, ignores mouse and keyboard input, and sits below top panels.
+- **Single instance:** only one copy runs at a time.
 
-Requires only a C11 compiler (`gcc`, `clang`, or `zig` — no Wayland, FreeType, Fontconfig, D-Bus, or Qt/GTK packages needed):
+## Build
+
+You only need a C11 compiler (`gcc`, `clang`, or `zig`). From the repository root:
 
 ```sh
-chmod +x linux/build.sh
-
-# Unit tests and UBSan
-./linux/build.sh --test
-./linux/build.sh --sanitize
-
-# Release binary -> linux/build/resource-usage
-./linux/build.sh
+./linux/build.sh              # release build: linux/build/resource-usage
+./linux/build.sh --test       # unit tests
+./linux/build.sh --sanitize   # unit tests with UBSan
 ```
 
-## Usage & KDE Plasma 6 Shortcuts
+## Run
 
-- **Start overlay:** `./linux/build/resource-usage &` (single-instance `flock` at `$XDG_RUNTIME_DIR/resource-usage.lock` prevents duplicates).
-- **Hide / Show (pauses polling timer):** `pkill -USR1 -x resource-usage`
-- **Quit:** `pkill -x resource-usage`
-- **KDE Plasma 6 integration:**
-  - *Autostart:* System Settings -> Autostart -> Add Application -> select `resource-usage`.
-  - *Toggle hotkey:* System Settings -> Keyboard -> Shortcuts -> Add Command -> `pkill -USR1 -x resource-usage`.
+| Action | Command |
+|---|---|
+| Start | `./linux/build/resource-usage &` |
+| Hide or show | `pkill -USR1 -x resource-usage` |
+| Quit | `pkill -x resource-usage` |
 
-## Layout
+### KDE Plasma 6 setup
 
-- `linux/src/core.{h,c}` — OS-independent `Metrics`, `/proc` & millidegree parsers, UTF-8 formatter, embedded `5×8` glyph bitmap, and active-bbox premultiplied ARGB8888 outlined-text compositor
-- `linux/src/collect.h` — shared stack `DirIter`, Linux telemetry, and `464×12` Wayland overlay structs/prototypes
-- `linux/src/collect.c` — stack-buffered `getdents64` `DirIter`, `/proc/stat`, `/proc/meminfo`, and label-first `/sys/class/hwmon` CPU temp collector
-- `linux/src/collect_gpu.c` — NVIDIA (driver-guarded NVML `dlopen`) and single-pass `/sys/class/drm` AMD (`amdgpu`) / Intel (`xe`/`i915`) GPU telemetry
-- `linux/src/wayland.c` — zero-dependency Wayland + `zwlr_layer_shell_v1` wire protocol client with batched `sendmsg` and double-buffered `464×12` `wl_shm` presenter
-- `linux/src/main.c` — single-instance `flock` guard, `PR_SET_TIMERSLACK` coalescing, and `signalfd`/`timerfd`/`poll` event loop (`SIGUSR1` toggle, `SIGTERM`/`SIGINT` exit)
-- `linux/tests/test_core.c` — pure-C unit tests for math, parsers, formatter, and pixel compositor
-- `linux/build.sh` — POSIX shell build/test/UBSan script
+- **Start at login:** System Settings → Autostart → Add Application, then select `resource-usage`.
+- **Hide/show shortcut:** System Settings → Keyboard → Shortcuts → Add Command, then enter `pkill -USR1 -x resource-usage`.
+
+## Where the numbers come from
+
+| Metric | Source |
+|---|---|
+| CPU % and RAM | `/proc/stat` and `/proc/meminfo` |
+| CPU temperature | `/sys/class/hwmon`, then `/sys/class/thermal`; left out if no sensor is found |
+| NVIDIA GPU | NVML, loaded only when the NVIDIA driver is present |
+| AMD GPU | `amdgpu` files in `/sys/class/drm` |
+| Intel GPU | `xe`/`i915` idle time and temperature in `/sys/class/drm`; no VRAM |
+
+The overlay shows one GPU. NVIDIA is tried first, then AMD, then Intel. If you have several GPUs from NVIDIA or AMD, it picks the one with the most VRAM.
+
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| `src/main.c` | Startup, signals, and the main loop |
+| `src/wayland.c` | Overlay window |
+| `src/wl_wire.c` | Wayland socket and message handling |
+| `src/collect.c` | CPU, RAM, and CPU temperature |
+| `src/gpu.c` | GPU usage, temperature, and VRAM |
+| `src/core.c` | Parsing, math, and text formatting |
+| `src/render.c` | Font and drawing |
+| `tests/` | Unit tests |
+| `build.sh` | Build and test script |
