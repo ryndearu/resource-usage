@@ -101,6 +101,12 @@ typedef struct {
 } WlOverlay;
 
 bool sys_join(char *out, size_t cap, const char *a, const char *b);
+bool pick_chip_temp_subfeature(const struct sensors_chip_name *chip, int *out_subfeature);
+int16_t read_sensor_temp_c(const SensorHandle *sensor);
+
+void gpu_init(GpuCollector *gpu, bool sensors_ready);
+void gpu_sample(GpuCollector *gpu, Metrics *metrics);
+void gpu_shutdown(GpuCollector *gpu);
 
 void collector_init(Collector *collector);
 void collector_sample(Collector *collector, Metrics *metrics);

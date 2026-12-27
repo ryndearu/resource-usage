@@ -50,7 +50,7 @@ case "$MODE" in
         $COMPILER $COMMON -Os -flto -fomit-frame-pointer -fno-ident \
             -fno-unwind-tables -fno-asynchronous-unwind-tables \
             -ffunction-sections -fdata-sections -Isrc $DEP_CFLAGS \
-            src/core.c src/collect.c src/wayland.c src/main.c \
+            src/core.c src/collect.c src/gpu.c src/wayland.c src/main.c \
             -o build/resource-usage \
             -Wl,--gc-sections,--as-needed,--hash-style=gnu,--build-id=none,-z,noseparate-code,-s \
             $DEP_LIBS -ldl

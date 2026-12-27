@@ -48,6 +48,12 @@ typedef struct {
     GpuCollector     gpu;
 } Collector;
 
+uint64_t add_u64_sat(uint64_t a, uint64_t b);
+
+void gpu_init(GpuCollector *gpu);
+void gpu_sample(GpuCollector *gpu, Metrics *out);
+void gpu_shutdown(GpuCollector *gpu);
+
 void collector_init(Collector *collector);
 void collector_sample(Collector *collector, Metrics *out);
 void collector_shutdown(Collector *collector);
